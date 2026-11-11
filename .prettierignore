@@ -1,0 +1,7 @@
+dist
+.wrangler
+test-results
+playwright-report
+package-lock.json
+*.sql
+*.webmanifest
