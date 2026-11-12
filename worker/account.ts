@@ -1,6 +1,7 @@
 import { Hono } from 'hono'
 import { z } from 'zod'
 import { authFor } from './auth'
+import { accountRecipientAllowed } from './mail'
 import type { WorkerEnv } from './types'
 
 const email = z
@@ -33,9 +34,15 @@ accounts.post('/*', async (c) => {
   if (!auth) return c.json({ error: 'account_service_unavailable' }, 503)
   const body = await c.req.json().catch(() => null)
   const inputError = () => c.json({ error: 'invalid_account_request' }, 400)
+  const linkRequested = () =>
+    c.json({
+      status: true,
+      message: 'If this email exists in our system, check your email for the reset link',
+    })
   if (path === 'sign-up/email') {
     const input = signup.safeParse(body)
     if (!input.success) return inputError()
+    if (!accountRecipientAllowed(c.env, input.data.email)) return linkRequested()
     // The initial credential is server generated and never leaves the Worker.
     const placeholder = crypto.randomUUID() + crypto.randomUUID()
     const response = await auth.handler(
@@ -48,7 +55,9 @@ accounts.post('/*', async (c) => {
   }
   if (path === 'request-password-reset') {
     const input = requestLink.safeParse(body)
-    return input.success ? await auth.handler(authRequest(c.req.raw, path, input.data)) : inputError()
+    if (!input.success) return inputError()
+    if (!accountRecipientAllowed(c.env, input.data.email)) return linkRequested()
+    return auth.handler(authRequest(c.req.raw, path, input.data))
   }
   if (path === 'reset-password') {
     const input = newPassword.safeParse(body)

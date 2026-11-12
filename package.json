@@ -18,6 +18,9 @@
     "test:e2e": "playwright test",
     "test:worker": "node tests/run-worker-tests.mjs",
     "db:local": "wrangler d1 migrations apply DB --local",
+    "db:check": "wrangler d1 execute DB --local --file scripts/check-local.sql",
+    "staging:check": "node scripts/staging.mjs check",
+    "staging:dry-run": "node scripts/staging.mjs dry-run",
     "dev:worker": "wrangler dev --ip 127.0.0.1"
   },
   "dependencies": {

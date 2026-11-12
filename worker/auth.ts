@@ -55,6 +55,10 @@ export function authFor(env: Bindings) {
       },
     },
     logger: { disabled: true },
-    advanced: { useSecureCookies: !local, ipAddress: { ipAddressHeaders: ['cf-connecting-ip'] } },
+    advanced: {
+      useSecureCookies: !local,
+      ...(env.SEYLUNO_ENV === 'staging' ? { cookiePrefix: 'seyluno-staging' } : {}),
+      ipAddress: { ipAddressHeaders: ['cf-connecting-ip'] },
+    },
   })
 }
