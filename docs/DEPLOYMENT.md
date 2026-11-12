@@ -10,6 +10,10 @@ The repository contains a Workers static-assets configuration, D1 migrations, an
 4. Run a local Wrangler dry run to verify packaging. Once publishing is authorized, deploy the staging Worker and verify real HTTPS cookies, data isolation, recovery, and CPU budget.
 5. For an approved provider, configure `TUTOR_ENDPOINT`, `TUTOR_MODEL`, and the Worker secret `TUTOR_API_KEY`. The adapter expects an HTTPS Chat Completions-compatible endpoint with strict JSON Schema output and a completion-token cap. Verify its retention settings and test feedback, retries, conversations, failures, and billing in staging.
 
+For accounts, onboard an approved sender domain. Set `SEYLUNO_MAIL_FROM` and add a `send_email` entry named `ACCOUNT_EMAIL` to the staging Worker. Restrict the binding to that sender. Start with approved test recipients. Cloudflare lists arbitrary-recipient sending as a Workers Paid capability. Keep the loopback outbox for local development. [Send bindings](https://developers.cloudflare.com/email-service/configuration/send-bindings/) · [Email pricing](https://developers.cloudflare.com/email-service/platform/pricing/)
+
+To test the AI adapter locally, set `TUTOR_ENDPOINT=https://provider.example/v1/chat/completions`, `TUTOR_MODEL`, and `TUTOR_API_KEY` in the ignored `.dev.vars` file using your actual provider values. Restart the Worker, activate a local account, sign in, and choose AI feedback in the tutor. Use a continuing-state example to request a correction, then submit a different sentence using the target structure. Check that the result survives a reload and that the conversation route can keep context. In staging, set the API key as a Worker secret. The current implementation was tested with mock contracts and UI fixtures.
+
 The package can be checked locally without a Cloudflare account.
 
 ```sh

@@ -25,6 +25,14 @@ npm run dev:worker
 
 Open the Worker URL printed by Wrangler, normally `http://127.0.0.1:8787`. The tutor uses the labeled sample coach until you configure a compatible provider. Browser voices handle listening and shadowing when available.
 
+Local accounts use the loopback mail outbox enabled in `.dev.vars.example`. After registering or requesting account recovery, retrieve the link for your local test address from your own terminal.
+
+```sh
+npx wrangler d1 execute DB --local --command "SELECT purpose, url FROM local_account_mail WHERE recipient = 'learner@example.test' AND expires_at > unixepoch() * 1000 ORDER BY created_at DESC LIMIT 1"
+```
+
+Open the link in your local browser and choose a password. For a pre-Phase 2 local installation, add `SEYLUNO_MAIL_MODE=local` to the existing `.dev.vars`, run the new local migrations, and use the recovery form to activate an existing account. Keep these one-use links private.
+
 ## Verify
 
 ```sh

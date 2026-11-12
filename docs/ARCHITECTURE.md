@@ -1,6 +1,6 @@
 # Architecture
 
-The repository is a single TypeScript project. Vite builds React, self-hosted fonts, and the static course. The browser routes use fragments so deep links and the PWA can load from one shell. The production build generates a versioned service worker for static assets only. Tutor pages load separately from the landing page.
+The repository is a single TypeScript project. Vite builds React, self-hosted fonts, and the static course. The browser routes use fragments so deep links and the PWA can load from one shell. The production build generates a versioned service worker for static assets only. Lessons, GuessWord, tutor, accounts, and progress load in route chunks. The production worker caches those chunks for offline practice after the initial visit.
 
 ## Boundaries
 

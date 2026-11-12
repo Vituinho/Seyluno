@@ -9,7 +9,7 @@
 
 ## Public release gates
 
-- Add email verification and password recovery, stage on the intended Cloudflare plan, and run an independent security review.
+- Verify activation and recovery through the approved mail binding on the intended Cloudflare plan, including delivery and HTTPS sessions. Profile large journals and add incremental reads before scaling.
 - Exercise restore and deletion in staging, profile CPU and D1 use, and test the chosen AI provider.
 - Verify browser audio on supported devices and exercise Safari and Firefox. Conduct manual assistive technology review.
 
