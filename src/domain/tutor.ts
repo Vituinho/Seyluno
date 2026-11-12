@@ -16,6 +16,7 @@ export const feedbackSchema = z.object({
     .nullable(),
   practice: z.string().max(800).nullable(),
   confidence: z.number().min(0).max(1),
+  assessment: z.string().regex(/^[A-Za-z0-9_-]{43}$/u).optional(),
 })
 export type Feedback = z.infer<typeof feedbackSchema>
 export const verificationSchema = z.object({ passed: z.boolean(), explanation: z.string().max(1200) })

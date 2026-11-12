@@ -1,9 +1,10 @@
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { secureHeaders } from 'hono/secure-headers'
-import { z } from 'zod'
 import { conversationInput } from '../src/domain/conversation'
 import { authFor } from './auth'
+import { accounts } from './account'
+import { hasAssessment, signAssessment } from './assessment'
 import { battles } from './battle'
 import { patchSchema, readJournal, writeJournal } from './journal'
 import {
@@ -37,28 +38,7 @@ api.use(
   bodyLimit({ maxSize: 196_608, onError: (c) => c.json({ error: 'body_too_large' }, 413) }),
 )
 
-const authPaths = new Set(['sign-up/email', 'sign-in/email', 'sign-out', 'delete-user'])
-const signUpSchema = z.strictObject({
-  name: z.string().trim().min(1).max(60),
-  email: z.email().max(254),
-  password: z.string().min(12).max(128),
-})
-api.post('/api/auth/*', async (c) => {
-  const path = c.req.path.slice('/api/auth/'.length)
-  if (!authPaths.has(path)) return c.json({ error: 'not_found' }, 404)
-  const auth = authFor(c.env)
-  if (!auth) return c.json({ error: 'account_service_unavailable' }, 503)
-  if (path === 'sign-up/email') {
-    const input = signUpSchema.safeParse(
-      await c.req.raw
-        .clone()
-        .json()
-        .catch(() => null),
-    )
-    if (!input.success) return c.json({ error: 'invalid_registration' }, 400)
-  }
-  return auth.handler(c.req.raw)
-})
+api.route('/api/auth', accounts)
 
 api.get('/api/session', async (c) => {
   const auth = authFor(c.env)
@@ -66,7 +46,8 @@ api.get('/api/session', async (c) => {
     c.req.header('Cookie') && auth
       ? await auth.api.getSession({ headers: c.req.raw.headers, query: { disableRefresh: true } })
       : null
-  if (!session) return c.json({ enabled: !!auth, ai: false, user: null, journal: null })
+  if (!session?.user.emailVerified)
+    return c.json({ enabled: !!auth, ai: false, user: null, journal: null })
   const { id, name, email } = session.user
   return c.json({
     enabled: true,
@@ -84,7 +65,7 @@ privateApi.use('*', async (c, next) => {
     headers: c.req.raw.headers,
     query: { disableRefresh: true },
   })
-  if (!session) return c.json({ error: 'sign_in_required' }, 401)
+  if (!session?.user.emailVerified) return c.json({ error: 'sign_in_required' }, 401)
   const { id, name, email } = session.user
   c.set('user', { id, name, email })
   await next()
@@ -115,7 +96,12 @@ privateApi.post('/tutor/feedback', async (c) => {
   const input = initialInput.safeParse(await c.req.json().catch(() => null))
   if (!input.success) return c.json({ error: 'invalid_submission' }, 400)
   try {
-    return c.json(await evaluateWriting(input.data, provider(c.env, c.var.user.id)))
+    const feedback = await evaluateWriting(input.data, provider(c.env, c.var.user.id))
+    if (!feedback.skill) return c.json(feedback)
+    return c.json({
+      ...feedback,
+      assessment: await signAssessment(c.env.BETTER_AUTH_SECRET!, c.var.user.id, feedback),
+    })
   } catch (error) {
     if (error instanceof TutorQuotaReached) return c.json({ error: 'tutor_quota_reached' }, 429)
     return c.json({ error: 'tutor_unavailable' }, 503)
@@ -124,6 +110,8 @@ privateApi.post('/tutor/feedback', async (c) => {
 privateApi.post('/tutor/verify', async (c) => {
   const input = retryInput.safeParse(await c.req.json().catch(() => null))
   if (!input.success) return c.json({ error: 'invalid_submission' }, 400)
+  if (!(await hasAssessment(c.env.BETTER_AUTH_SECRET!, c.var.user.id, input.data.feedback)))
+    return c.json({ error: 'assessment_required' }, 422)
   try {
     return c.json(await evaluateRetry(input.data, provider(c.env, c.var.user.id)))
   } catch (error) {
@@ -157,6 +145,8 @@ export default {
       env.DB.prepare('DELETE FROM tutor_budget WHERE day < ?').bind(old),
       env.DB.prepare('DELETE FROM rateLimit WHERE lastRequest < ?').bind(now - 86_400_000),
       env.DB.prepare('DELETE FROM session WHERE expiresAt < ?').bind(new Date(now).toISOString()),
+      env.DB.prepare('DELETE FROM verification WHERE expiresAt < ?').bind(new Date(now).toISOString()),
+      env.DB.prepare('DELETE FROM local_account_mail WHERE expires_at <= ?').bind(now),
     ])
   },
 }

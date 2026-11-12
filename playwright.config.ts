@@ -6,7 +6,9 @@ const worker = process.env.SEYLUNO_TEST_WORKER === '1'
 
 export default defineConfig({
   testDir: worker ? './tests/worker' : './tests/browser',
-  outputDir: worker ? './test-results/worker' : './test-results/browser',
+  outputDir: `./test-results/${worker ? 'worker' : 'browser'}-${port}`,
+  workers: 2,
+  timeout: 45_000,
   use: {
     baseURL,
     channel: process.env.SEYLUNO_BROWSER_CHANNEL || undefined,
@@ -15,7 +17,7 @@ export default defineConfig({
   },
   webServer: {
     command: worker ? 'node tests/start-worker.mjs' : `npm run dev -- --port ${port} --strictPort`,
-    url: baseURL,
+    url: worker ? `${baseURL}/api/session` : baseURL,
     reuseExistingServer: false,
   },
   projects: worker

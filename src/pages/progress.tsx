@@ -1,6 +1,6 @@
 import { ArrowRight, BookOpen, Download, Layers3, LogOut, MessageCircle, Trash2 } from 'lucide-react'
 import { useState } from 'react'
-import { navigate, useApp, type Theme } from '../app-state'
+import { useApp, type Theme } from '../app-state'
 import { wordById } from '../domain/course'
 import { dueSkills, streak } from '../domain/learning'
 import { LinkButton, PageTitle } from '../ui'
@@ -139,12 +139,13 @@ export function SettingsPage() {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
   const accountAction = async (kind: 'sign-out' | 'delete-user') => {
+    if (!account.user) return
     setBusy(true)
     setMessage('')
     try {
       const response = await fetch(`/api/auth/${kind}`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', 'x-seyluno-account': account.user.id },
         body: JSON.stringify(kind === 'delete-user' ? { password } : {}),
       })
       if (!response.ok) throw new Error('Account request failed')
@@ -331,139 +332,6 @@ export function SettingsPage() {
         )}
         {message && <p role="status">{message}</p>}
       </section>
-    </div>
-  )
-}
-
-export function AccountPage() {
-  const { account, t } = useApp()
-  const [register, setRegister] = useState(false)
-  const [error, setError] = useState('')
-  const [busy, setBusy] = useState(false)
-  const submit = async (form: HTMLFormElement) => {
-    const values = Object.fromEntries(new FormData(form))
-    setBusy(true)
-    setError('')
-    try {
-      const response = await fetch(`/api/auth/${register ? 'sign-up' : 'sign-in'}/email`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(values),
-      })
-      if (!response.ok) {
-        setError(
-          response.status === 429
-            ? t('Too many attempts. Try again in a minute.', 'Muitas tentativas. Aguarde um minuto.')
-            : t('Could not sign in with these details.', 'Não foi possível entrar com esses dados.'),
-        )
-        return
-      }
-      await account.refresh()
-      navigate('/today')
-    } catch {
-      setError(
-        t(
-          'The account service is unavailable. Try again later.',
-          'O serviço de conta está indisponível. Tente novamente mais tarde.',
-        ),
-      )
-    } finally {
-      setBusy(false)
-    }
-  }
-  return (
-    <div className="narrow">
-      <PageTitle
-        title={
-          register
-            ? t('Create your account', 'Crie sua conta')
-            : t('Sign in to Seyluno', 'Entre no Seyluno')
-        }
-        description={t(
-          'Keep your practice with you across devices.',
-          'Leve sua prática para outros dispositivos.',
-        )}
-      />
-      {account.loading ? (
-        <p role="status">{t('Checking account service…', 'Verificando serviço de conta…')}</p>
-      ) : account.user ? (
-        <LinkButton to="/today">{t('Go to my practice', 'Ir para minha prática')}</LinkButton>
-      ) : account.enabled ? (
-        <form
-          className="paper form-stack"
-          onSubmit={(event) => {
-            event.preventDefault()
-            if (!busy) void submit(event.currentTarget)
-          }}
-        >
-          {register && (
-            <label>
-              {t('Name', 'Nome')}
-              <input name="name" autoComplete="name" required maxLength={60} />
-            </label>
-          )}
-          <label>
-            {t('Email', 'E-mail')}
-            <input name="email" type="email" autoComplete="email" maxLength={254} required />
-          </label>
-          <label>
-            {t('Password', 'Senha')}
-            <input
-              name="password"
-              type="password"
-              autoComplete={register ? 'new-password' : 'current-password'}
-              required
-              minLength={register ? 12 : undefined}
-              maxLength={128}
-            />
-          </label>
-          {register && (
-            <p className="muted">{t('Use at least 12 characters.', 'Use pelo menos 12 caracteres.')}</p>
-          )}
-          {error && (
-            <p role="alert" className="error">
-              {error}
-            </p>
-          )}
-          <div className="actions">
-            <button className="button button-primary" disabled={busy}>
-              {busy
-                ? t('Please wait…', 'Aguarde…')
-                : register
-                  ? t('Create account', 'Criar conta')
-                  : t('Sign in', 'Entrar')}
-              <ArrowRight />
-            </button>
-            <button
-              type="button"
-              className="text-link"
-              onClick={() => {
-                setRegister(!register)
-                setError('')
-              }}
-            >
-              {register
-                ? t('I have an account', 'Já tenho conta')
-                : t('Create an account', 'Criar uma conta')}
-            </button>
-          </div>
-          <a className="text-link" href="#/onboarding">
-            {t('Continue as a guest', 'Continuar como visitante')}
-          </a>
-        </form>
-      ) : (
-        <div className="paper form-stack">
-          <p>
-            {t(
-              'Accounts are unavailable on this server. You can still learn as a guest.',
-              'Contas estão indisponíveis neste servidor. Você ainda pode aprender como visitante.',
-            )}
-          </p>
-          <LinkButton to="/onboarding">
-            {t('Continue as a guest', 'Continuar como visitante')}
-          </LinkButton>
-        </div>
-      )}
     </div>
   )
 }

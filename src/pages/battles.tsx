@@ -5,10 +5,10 @@ import type { BattleView } from '../domain/battle'
 import { levels, type Level } from '../domain/course'
 import { Back, LinkButton, PageTitle } from '../ui'
 
-async function post<T>(path: string, body: object): Promise<T> {
+async function post<T>(path: string, accountId: string, body: object): Promise<T> {
   const response = await fetch(`/api/battles${path}`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', 'x-seyluno-account': accountId },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(6000),
   })
@@ -24,10 +24,14 @@ export function BattlesPage() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(false)
   const start = async (join: boolean) => {
+    if (!account.user) return
     setError(false)
     setBusy(true)
     try {
-      setRoom((await post<{ code: string }>(join ? '/join' : '', join ? { code } : { level })).code)
+      setRoom(
+        (await post<{ code: string }>(join ? '/join' : '', account.user.id, join ? { code } : { level }))
+          .code,
+      )
     } catch {
       setError(true)
     } finally {
@@ -45,8 +49,8 @@ export function BattlesPage() {
           'Compartilhe uma sala privada e resolva as mesmas três palavras contra o relógio.',
         )}
       />
-      {room ? (
-        <Room key={room} code={room} onLeave={() => setRoom('')} />
+      {room && account.user ? (
+        <Room key={room} code={room} accountId={account.user.id} onLeave={() => setRoom('')} />
       ) : !account.user ? (
         <div className="paper form-stack">
           <p>
@@ -117,12 +121,13 @@ export function BattlesPage() {
   )
 }
 
-function Room({ code, onLeave }: { code: string; onLeave: () => void }) {
+function Room({ code, accountId, onLeave }: { code: string; accountId: string; onLeave: () => void }) {
   const { t } = useApp()
   const [view, setView] = useState<BattleView | null>(null)
   const [error, setError] = useState(false)
   const [copied, setCopied] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [closed, setClosed] = useState(false)
   const requestId = useRef(0)
   const load = useCallback(
     async (signal?: AbortSignal) => {
@@ -131,8 +136,17 @@ function Room({ code, onLeave }: { code: string; onLeave: () => void }) {
       try {
         const response = await fetch(`/api/battles/${code}`, {
           cache: 'no-store',
+          headers: { 'x-seyluno-account': accountId },
           signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         })
+        if ([401, 404, 409].includes(response.status)) {
+          if (id === requestId.current && !signal?.aborted) {
+            setView(null)
+            setClosed(true)
+            setError(true)
+          }
+          return
+        }
         if (!response.ok) throw new Error('Room unavailable')
         const next = (await response.json()) as BattleView
         if (id !== requestId.current || signal?.aborted) return
@@ -142,10 +156,10 @@ function Room({ code, onLeave }: { code: string; onLeave: () => void }) {
         if (id === requestId.current && !signal?.aborted) setError(true)
       }
     },
-    [code],
+    [code, accountId],
   )
   useEffect(() => {
-    if (view?.phase === 'finished') return
+    if (closed || view?.phase === 'finished') return
     const controller = new AbortController()
     let poll: number | undefined
     const tick = async () => {
@@ -160,11 +174,11 @@ function Room({ code, onLeave }: { code: string; onLeave: () => void }) {
       controller.abort()
       window.clearTimeout(poll)
     }
-  }, [load, view?.phase])
+  }, [load, view?.phase, closed])
   const start = async () => {
     setBusy(true)
     try {
-      await post(`/${code}/start`, {})
+      await post(`/${code}/start`, accountId, {})
       await load()
     } catch {
       setError(true)
@@ -216,7 +230,9 @@ function Room({ code, onLeave }: { code: string; onLeave: () => void }) {
           {t('Get ready', 'Prepare-se')} · {Math.ceil(view.remaining / 1000)}s
         </p>
       )}
-      {view?.phase === 'playing' && <BattleQuestion key={view.round} view={view} refresh={load} />}
+      {view?.phase === 'playing' && (
+        <BattleQuestion key={view.round} view={view} accountId={accountId} refresh={load} />
+      )}
       {view?.phase === 'finished' && <h2>{t('Battle complete', 'Batalha concluída')}</h2>}
       {view && (
         <ol className="battle-scores">
@@ -244,7 +260,15 @@ function Room({ code, onLeave }: { code: string; onLeave: () => void }) {
   )
 }
 
-function BattleQuestion({ view, refresh }: { view: BattleView; refresh: () => Promise<void> }) {
+function BattleQuestion({
+  view,
+  accountId,
+  refresh,
+}: {
+  view: BattleView
+  accountId: string
+  refresh: () => Promise<void>
+}) {
   const { t } = useApp()
   const [answer, setAnswer] = useState('')
   const [result, setResult] = useState<{ correct: boolean; points: number } | null>(null)
@@ -254,7 +278,7 @@ function BattleQuestion({ view, refresh }: { view: BattleView; refresh: () => Pr
     setBusy(true)
     setError(false)
     try {
-      setResult(await post(`/${view.code}/attempt`, { round: view.round, answer }))
+      setResult(await post(`/${view.code}/attempt`, accountId, { round: view.round, answer }))
       await refresh()
     } catch {
       setError(true)

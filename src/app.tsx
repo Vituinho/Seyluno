@@ -21,7 +21,7 @@ import { deriveProgress, mergeEvents, type LearningEvent } from './domain/learni
 import { GamePage, GuessWordLobby, gameModes } from './pages/game'
 import { Landing, Onboarding, Today } from './pages/home'
 import { LessonList, LessonPage } from './pages/learn'
-import { AccountPage, ProgressPage, SettingsPage } from './pages/progress'
+import { ProgressPage, SettingsPage } from './pages/progress'
 import { BattlesPage } from './pages/battles'
 import { SoundsPage } from './pages/sounds'
 import { LinkButton, PageTitle, Shell } from './ui'
@@ -33,6 +33,10 @@ const ConversationPage = lazy(() =>
 )
 const GrammarPage = lazy(() =>
   import('./pages/grammar').then((module) => ({ default: module.GrammarPage })),
+)
+
+const AccountPage = lazy(() =>
+  import('./pages/account').then((module) => ({ default: module.AccountPage })),
 )
 
 type User = NonNullable<AppState['account']['user']>
@@ -281,6 +285,11 @@ function Route({ path, t }: { path: string; t: AppState['t'] }) {
   if (path === '/account') return <AccountPage />
   if (path === '/battles') return <BattlesPage />
   const [, section, id, thread] = path.split('/')
+  if (section === 'account') {
+    if (thread && (id === 'activate' || id === 'recover'))
+      return <AccountPage step="password" token={thread} />
+    if (id === 'register' || id === 'recover' || id === 'ready') return <AccountPage step={id} />
+  }
   if (section === 'tutor' && id === 'conversation') return <ConversationPage thread={thread} />
   if (section === 'tutor' && id === 'grammar') return <GrammarPage />
   if (section === 'learn' && id === 'sounds') return <SoundsPage pairId={thread} />

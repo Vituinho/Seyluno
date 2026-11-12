@@ -2,7 +2,7 @@ import { Hono } from 'hono'
 import { z } from 'zod'
 import { battleRoundMs, battleRounds, type BattleView } from '../src/domain/battle'
 import { levels, type Level } from '../src/domain/course'
-import { answerMatches, gameScore } from '../src/domain/guessword'
+import { answerMatches, gameScore, shuffle } from '../src/domain/guessword'
 import type { WorkerEnv, Bindings } from './types'
 
 const questions: Record<Level, [answer: string, clue: string][]> = {
@@ -53,6 +53,7 @@ interface Room {
   guest_id: string | null
   level: Level
   variant: number
+  question_order: string | null
   expires_at: number
   started_at: number | null
 }
@@ -81,10 +82,20 @@ const activeRoom = (db: Bindings['DB'], code: string, now: number) =>
     .first<Room>()
 const isMember = (room: Room | null, id: string): room is Room =>
   !!room && (room.host_id === id || room.guest_id === id)
-const roundQuestion = (room: Room, round: number) =>
-  questions[room.level][(room.variant + round) % questions[room.level].length]
+const roundQuestion = (room: Room, round: number) => {
+  const pool = questions[room.level]
+  const index = room.question_order
+    ? (JSON.parse(room.question_order) as number[])[round]
+    : (room.variant + round) % pool.length
+  return pool[index]
+}
 
 export const battles = new Hono<WorkerEnv>()
+battles.use('*', async (c, next) => {
+  if (c.req.header('x-seyluno-account') !== c.var.user.id)
+    return c.json({ error: 'account_changed' }, 409)
+  await next()
+})
 
 battles.post('/', async (c) => {
   const input = z.object({ level: z.enum(levels) }).safeParse(await c.req.json().catch(() => null))
@@ -92,16 +103,30 @@ battles.post('/', async (c) => {
   const now = Date.now()
   const id = c.var.user.id
   const code = newCode()
-  const variant = crypto.getRandomValues(new Uint16Array(1))[0] % 6
+  const pool = questions[input.data.level]
+  const order = shuffle(
+    pool.map((_, index) => index),
+    () => crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32,
+  ).slice(0, battleRounds)
   const created = await c.env.DB.prepare(
     `
-    INSERT INTO battle_room(code, host_id, level, variant, expires_at)
-    SELECT ?, ?, ?, ?, ?
+    INSERT INTO battle_room(code, host_id, level, variant, expires_at, question_order)
+    SELECT ?, ?, ?, 0, ?, ?
     WHERE NOT EXISTS (SELECT 1 FROM battle_room WHERE host_id = ? AND expires_at > ? AND (started_at IS NULL OR started_at + ? > ?))
     RETURNING code
   `,
   )
-    .bind(code, id, input.data.level, variant, now + roomLifetime, id, now, gameLength, now)
+    .bind(
+      code,
+      id,
+      input.data.level,
+      now + roomLifetime,
+      JSON.stringify(order),
+      id,
+      now,
+      gameLength,
+      now,
+    )
     .first<{ code: string }>()
   if (created) return c.json(created, 201)
   const existing = await c.env.DB.prepare(

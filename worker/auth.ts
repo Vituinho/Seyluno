@@ -1,20 +1,60 @@
 import { betterAuth } from 'better-auth'
+import { accountLinkSeconds, accountMail } from './mail'
 import type { Bindings } from './types'
 
 export function authFor(env: Bindings) {
   if (!env.SEYLUNO_ORIGIN || !env.BETTER_AUTH_SECRET || env.BETTER_AUTH_SECRET.length < 32) return null
-  const origin = new URL(env.SEYLUNO_ORIGIN)
+  let origin: URL
+  try {
+    origin = new URL(env.SEYLUNO_ORIGIN)
+  } catch {
+    return null
+  }
   const local = origin.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(origin.hostname)
   if (origin.protocol !== 'https:' && !local) return null
+  if (env.SEYLUNO_ORIGIN !== origin.origin) return null
+  const sendMail = accountMail(env, origin)
+  if (!sendMail) return null
   return betterAuth({
     database: env.DB,
     baseURL: origin.origin,
     trustedOrigins: [origin.origin],
     secret: env.BETTER_AUTH_SECRET,
-    emailAndPassword: { enabled: true, minPasswordLength: 12, maxPasswordLength: 128 },
+    emailAndPassword: {
+      enabled: true,
+      minPasswordLength: 12,
+      maxPasswordLength: 128,
+      autoSignIn: false,
+      requireEmailVerification: true,
+      resetPasswordTokenExpiresIn: accountLinkSeconds,
+      revokeSessionsOnPasswordReset: true,
+      sendResetPassword: async ({ user, token }, request) => {
+        if (user.emailVerified && request?.headers.get('x-seyluno-mail-purpose') === 'register') return
+        await sendMail(user.email, token, user.emailVerified)
+      },
+      onPasswordReset: async ({ user }) => {
+        if (!user.emailVerified) {
+          await env.DB.prepare('UPDATE user SET emailVerified = 1 WHERE id = ? AND email = ?')
+            .bind(user.id, user.email)
+            .run()
+        }
+      },
+    },
+    emailVerification: { sendOnSignUp: false },
+    verification: { storeIdentifier: 'hashed' },
     user: { deleteUser: { enabled: true } },
     session: { expiresIn: 60 * 60 * 24 * 7, updateAge: 60 * 60 * 24 },
-    rateLimit: { enabled: true, storage: 'database', window: 60, max: 30 },
+    rateLimit: {
+      enabled: true,
+      storage: 'database',
+      window: 60,
+      max: 30,
+      customRules: {
+        '/sign-up/email': { window: 60, max: 4 },
+        '/request-password-reset': { window: 60, max: 4 },
+      },
+    },
+    logger: { disabled: true },
     advanced: { useSecureCookies: !local, ipAddress: { ipAddressHeaders: ['cf-connecting-ip'] } },
   })
 }

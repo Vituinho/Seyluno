@@ -17,7 +17,12 @@ export const retryInput = z.object({
   feedback: feedbackSchema,
   answer: z.string().trim().min(1).max(1800),
 })
-const feedbackOutput = feedbackSchema.omit({ source: true, original: true, context: true })
+const feedbackOutput = feedbackSchema.omit({
+  source: true,
+  original: true,
+  context: true,
+  assessment: true,
+})
 
 type StructuredTutor = <T>(prompt: string, data: object, schema: z.ZodType<T>) => Promise<T>
 export class TutorUnavailable extends Error {}

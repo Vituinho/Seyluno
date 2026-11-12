@@ -4,12 +4,12 @@ import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
 mkdirSync('.wrangler', { recursive: true })
-const data = mkdtempSync(path.join('.wrangler', 'e2e-'))
+const data = process.env.SEYLUNO_TEST_STATE ?? mkdtempSync(path.join('.wrangler', 'e2e-'))
 const port = process.env.SEYLUNO_TEST_PORT ?? '4173'
 const envFile = path.join(data, '.env')
 writeFileSync(
   envFile,
-  `SEYLUNO_ORIGIN=http://127.0.0.1:${port}\nBETTER_AUTH_SECRET=${randomBytes(32).toString('hex')}\n`,
+  `SEYLUNO_ORIGIN=http://127.0.0.1:${port}\nBETTER_AUTH_SECRET=${randomBytes(32).toString('hex')}\nSEYLUNO_MAIL_MODE=local\n`,
 )
 const args = ['node_modules/wrangler/bin/wrangler.js']
 const env = {

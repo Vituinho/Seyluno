@@ -1,6 +1,7 @@
 SEYLUNO_ORIGIN=http://127.0.0.1:8787
 # Use a randomly generated secret of at least 32 characters.
 BETTER_AUTH_SECRET=
+SEYLUNO_MAIL_MODE=local
 # Optional server-only settings for a provider that supports strict structured JSON.
 # TUTOR_ENDPOINT=https://your-provider.example/v1/chat/completions
 # TUTOR_MODEL=
