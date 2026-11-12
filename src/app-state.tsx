@@ -48,6 +48,7 @@ export interface AppState {
     ai: boolean
     user: { id: string; name: string; email: string } | null
     syncError: boolean
+    journalReady: boolean
     refresh: () => Promise<void>
     retrySync: () => void
     importGuest: () => void

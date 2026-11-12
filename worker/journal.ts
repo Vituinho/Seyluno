@@ -1,5 +1,12 @@
 import { z } from 'zod'
 import type { Journal } from '../src/app-state'
+import {
+  journalEventLimit,
+  journalPageBytes,
+  journalPageRows,
+  type JournalCursor,
+  type JournalPage,
+} from '../src/domain/journal-page'
 import { levels, lessons, soundPairs, wordById } from '../src/domain/course'
 import type { LearningEvent } from '../src/domain/learning'
 import { feedbackSchema } from '../src/domain/tutor'
@@ -78,25 +85,72 @@ export const patchSchema = z.strictObject({
   theme: z.enum(['system', 'light', 'dark']).optional(),
 })
 
-export async function readJournal(db: Bindings['DB'], userId: string): Promise<Journal> {
-  const [prefs, events] = await db.batch<{
-    profile?: string | null
-    locale?: Journal['locale']
-    theme?: Journal['theme']
-    payload?: string
-  }>([
-    db.prepare('SELECT profile, locale, theme FROM journal_preferences WHERE user_id = ?').bind(userId),
+export const cursorSchema = z.strictObject({
+  at: z.string().regex(/^\d+$/u).transform(Number).pipe(z.number().int().nonnegative()),
+  id: z.uuid(),
+  revision: z
+    .string()
+    .regex(/^\d+$/u)
+    .transform(Number)
+    .pipe(z.number().int().min(1).max(journalEventLimit)),
+})
+
+interface PreferencesRow {
+  profile: string | null
+  locale: Journal['locale']
+  theme: Journal['theme']
+  event_count: number
+}
+interface EventRow {
+  id: string
+  created_at: number
+  payload: string
+  bytes: number
+}
+
+export async function readJournalPage(
+  db: Bindings['DB'],
+  userId: string,
+  cursor: JournalCursor | null,
+): Promise<JournalPage | null> {
+  const query =
+    'SELECT id, created_at, payload, length(CAST(payload AS BLOB)) AS bytes FROM learning_event WHERE user_id = ?'
+  const order = ' ORDER BY created_at, id LIMIT ?'
+  const events = cursor
+    ? db
+        .prepare(query + ' AND (created_at, id) > (?, ?)' + order)
+        .bind(userId, cursor.at, cursor.id, journalPageRows + 1)
+    : db.prepare(query + order).bind(userId, journalPageRows + 1)
+  const [prefs, rows] = await db.batch<PreferencesRow | EventRow>([
     db
-      .prepare('SELECT payload FROM learning_event WHERE user_id = ? ORDER BY created_at, id')
+      .prepare('SELECT profile, locale, theme, event_count FROM journal_preferences WHERE user_id = ?')
       .bind(userId),
+    events,
   ])
-  const row = prefs.results[0] as
-    { profile: string | null; locale: Journal['locale']; theme: Journal['theme'] } | undefined
+  const row = prefs.results[0] as PreferencesRow | undefined
+  const revision = row?.event_count ?? 0
+  if (cursor && cursor.revision !== revision) return null
+
+  const candidates = rows.results as EventRow[]
+  let bytes = 0
+  let count = 0
+  for (const item of candidates) {
+    if (count === journalPageRows || bytes + item.bytes > journalPageBytes) break
+    bytes += item.bytes
+    count += 1
+  }
+  if (candidates.length && !count) throw new Error('Journal event exceeds the page budget')
+  const last = candidates[count - 1]
   return {
-    profile: row?.profile ? profileSchema.parse(JSON.parse(row.profile)) : null,
-    locale: row?.locale ?? 'en',
-    theme: row?.theme ?? 'system',
-    events: events.results.map((item) => JSON.parse(item.payload as string) as LearningEvent),
+    preferences: cursor
+      ? null
+      : {
+          profile: row?.profile ? profileSchema.parse(JSON.parse(row.profile)) : null,
+          locale: row?.locale ?? 'en',
+          theme: row?.theme ?? 'system',
+        },
+    events: candidates.slice(0, count).map((item) => JSON.parse(item.payload) as LearningEvent),
+    next: last && count < candidates.length ? { at: last.created_at, id: last.id, revision } : null,
   }
 }
 

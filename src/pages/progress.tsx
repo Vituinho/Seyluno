@@ -192,50 +192,52 @@ export function SettingsPage() {
   return (
     <div className="narrow">
       <PageTitle title={t('Settings', 'Configurações')} />
-      <section className="paper form-stack">
-        <h2>{t('Learning preferences', 'Preferências de aprendizagem')}</h2>
-        {journal.profile && (
-          <p>
-            {journal.profile.name || t('Your profile', 'Seu perfil')} · {journal.profile.level} ·{' '}
-            {journal.profile.minutes} min
-          </p>
-        )}
-        <LinkButton to="/onboarding" secondary>
-          {t('Edit learning profile', 'Editar perfil de aprendizagem')}
-        </LinkButton>
-        <div className="field-grid">
-          <label>
-            {t('Interface language', 'Idioma da interface')}
-            <select
-              value={journal.locale}
-              onChange={(event) => setLocale(event.target.value === 'pt-BR' ? 'pt-BR' : 'en')}
-            >
-              <option value="en">English</option>
-              <option value="pt-BR">Português (Brasil)</option>
-            </select>
-          </label>
-          <label>
-            {t('Theme', 'Tema')}
-            <select value={journal.theme} onChange={(event) => setTheme(event.target.value as Theme)}>
-              <option value="system">{t('System', 'Sistema')}</option>
-              <option value="light">{t('Light', 'Claro')}</option>
-              <option value="dark">{t('Dark', 'Escuro')}</option>
-            </select>
-          </label>
-        </div>
-        {journal.profile && (
-          <label className="radio-row">
-            <input
-              type="checkbox"
-              checked={journal.profile.showStreak}
-              onChange={(event) =>
-                saveProfile({ ...journal.profile!, showStreak: event.target.checked })
-              }
-            />
-            {t('Show my streak', 'Mostrar minha sequência')}
-          </label>
-        )}
-      </section>
+      {account.journalReady && (
+        <section className="paper form-stack">
+          <h2>{t('Learning preferences', 'Preferências de aprendizagem')}</h2>
+          {journal.profile && (
+            <p>
+              {journal.profile.name || t('Your profile', 'Seu perfil')} · {journal.profile.level} ·{' '}
+              {journal.profile.minutes} min
+            </p>
+          )}
+          <LinkButton to="/onboarding" secondary>
+            {t('Edit learning profile', 'Editar perfil de aprendizagem')}
+          </LinkButton>
+          <div className="field-grid">
+            <label>
+              {t('Interface language', 'Idioma da interface')}
+              <select
+                value={journal.locale}
+                onChange={(event) => setLocale(event.target.value === 'pt-BR' ? 'pt-BR' : 'en')}
+              >
+                <option value="en">English</option>
+                <option value="pt-BR">Português (Brasil)</option>
+              </select>
+            </label>
+            <label>
+              {t('Theme', 'Tema')}
+              <select value={journal.theme} onChange={(event) => setTheme(event.target.value as Theme)}>
+                <option value="system">{t('System', 'Sistema')}</option>
+                <option value="light">{t('Light', 'Claro')}</option>
+                <option value="dark">{t('Dark', 'Escuro')}</option>
+              </select>
+            </label>
+          </div>
+          {journal.profile && (
+            <label className="radio-row">
+              <input
+                type="checkbox"
+                checked={journal.profile.showStreak}
+                onChange={(event) =>
+                  saveProfile({ ...journal.profile!, showStreak: event.target.checked })
+                }
+              />
+              {t('Show my streak', 'Mostrar minha sequência')}
+            </label>
+          )}
+        </section>
+      )}
       <section className="paper form-stack settings-section">
         <h2>{t('Account & privacy', 'Conta e privacidade')}</h2>
         <p>
@@ -254,7 +256,11 @@ export function SettingsPage() {
         </p>
         {account.user ? (
           <div className="actions">
-            <button className="button button-secondary" onClick={account.importGuest}>
+            <button
+              className="button button-secondary"
+              disabled={!account.journalReady}
+              onClick={account.importGuest}
+            >
               {t('Import guest practice', 'Importar prática de visitante')}
             </button>
             <button
@@ -273,7 +279,12 @@ export function SettingsPage() {
           </LinkButton>
         )}
         <div className="actions">
-          <button className="button button-secondary" type="button" onClick={exportData}>
+          <button
+            className="button button-secondary"
+            type="button"
+            disabled={!account.journalReady}
+            onClick={exportData}
+          >
             <Download />
             {t('Export my journal', 'Exportar meu diário')}
           </button>

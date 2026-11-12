@@ -20,6 +20,7 @@ import { lessons } from './domain/course'
 import { deriveProgress, mergeEvents, practiceModes, type LearningEvent } from './domain/learning'
 import { Landing, Onboarding, Today } from './pages/home'
 import { LinkButton, PageTitle, Shell } from './ui'
+import { loadAccountJournal } from './account-journal'
 
 const TutorPage = lazy(() => import('./pages/tutor').then((module) => ({ default: module.TutorPage })))
 const ReviewPage = lazy(() => import('./pages/tutor').then((module) => ({ default: module.ReviewPage })))
@@ -52,9 +53,9 @@ const SoundsPage = lazy(() =>
 )
 
 type User = NonNullable<AppState['account']['user']>
-type Session = { enabled: boolean; ai: boolean; user: User | null; journal: Journal | null }
+type Session = { enabled: boolean; ai: boolean; user: User | null }
 type JournalPatch = Partial<Omit<Journal, 'events'>> & { events?: LearningEvent[] }
-const anonymous: Session = { enabled: false, ai: false, user: null, journal: null }
+const anonymous: Session = { enabled: false, ai: false, user: null }
 const subscribePath = (callback: () => void) => {
   window.addEventListener('hashchange', callback)
   return () => window.removeEventListener('hashchange', callback)
@@ -64,27 +65,31 @@ const getPath = () => (window.location.hash.startsWith('#/') ? window.location.h
 export function App() {
   const [session, setSession] = useState(anonymous)
   const [loading, setLoading] = useState(true)
+  const sessionRequest = useRef<AbortController>(null)
   const refresh = useCallback(async () => {
+    sessionRequest.current?.abort()
+    const request = new AbortController()
+    sessionRequest.current = request
     setLoading(true)
     try {
       const response = await fetch('/api/session', {
         cache: 'no-store',
-        signal: AbortSignal.timeout(10_000),
+        signal: AbortSignal.any([request.signal, AbortSignal.timeout(10_000)]),
       })
       if (!response.ok) throw new Error('Account service unavailable')
-      setSession(
-        response.headers.get('content-type')?.includes('application/json')
-          ? ((await response.json()) as Session)
-          : anonymous,
-      )
+      const next = response.headers.get('content-type')?.includes('application/json')
+        ? ((await response.json()) as Session)
+        : anonymous
+      if (!request.signal.aborted) setSession(next)
     } catch {
-      setSession(anonymous)
+      if (!request.signal.aborted) setSession(anonymous)
     } finally {
-      setLoading(false)
+      if (!request.signal.aborted) setLoading(false)
     }
   }, [])
   useEffect(() => {
     void refresh()
+    return () => sessionRequest.current?.abort()
   }, [refresh])
   return (
     <PracticeApp
@@ -105,8 +110,15 @@ function PracticeApp({
   loading: boolean
   refresh: () => Promise<void>
 }) {
-  const [journal, setJournal] = useState(() => session.journal ?? readJournal())
+  const accountId = session.user?.id
+  const signedIn = !!accountId
+  const [journal, setJournal] = useState(() => (signedIn ? emptyJournal : readJournal()))
   const journalRef = useRef(journal)
+  const [journalStatus, setJournalStatus] = useState<'loading' | 'ready' | 'failed'>(() =>
+    signedIn ? 'loading' : 'ready',
+  )
+  const [journalAttempt, retryJournal] = useState(0)
+  const journalReady = journalStatus === 'ready'
   const [syncError, setSyncError] = useState(false)
   const [online, setOnline] = useState(navigator.onLine)
   const pending = useRef<JournalPatch[]>([])
@@ -116,7 +128,21 @@ function PracticeApp({
   const { locale, theme } = journal
   const t = (en: string, pt: string) => (locale === 'pt-BR' ? pt : en)
   const progress = useMemo(() => deriveProgress(journal.events), [journal.events])
-  const signedIn = !!session.user
+  useEffect(() => {
+    if (!accountId) return
+    const controller = new AbortController()
+    void loadAccountJournal(accountId, controller.signal)
+      .then((next) => {
+        if (controller.signal.aborted) return
+        journalRef.current = next
+        setJournal(next)
+        setJournalStatus('ready')
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setJournalStatus('failed')
+      })
+    return () => controller.abort()
+  }, [accountId, journalAttempt])
 
   useEffect(() => {
     document.documentElement.lang = locale
@@ -186,6 +212,7 @@ function PracticeApp({
   }, [signedIn])
 
   const save = (patch: JournalPatch) => {
+    if (!journalReady) return
     const current = journalRef.current
     const next = {
       ...current,
@@ -231,11 +258,12 @@ function PracticeApp({
       loading,
       refresh,
       syncError,
+      journalReady,
       retrySync: () => {
         void flush()
       },
       importGuest: () => {
-        if (!signedIn) return
+        if (!signedIn || !journalReady) return
         const guest = readJournal()
         const known = new Set(journalRef.current.events.map((event) => event.id))
         const additions = guest.events.filter((event) => !known.has(event.id))
@@ -246,6 +274,31 @@ function PracticeApp({
     },
   }
   const skip = () => document.getElementById('main')?.focus()
+  const journalNotice =
+    journalStatus === 'failed' ? (
+      <section className="paper form-stack" aria-label={t('Account journal', 'Diário da conta')}>
+        <p role="alert">
+          {t('Your account journal could not load.', 'Não foi possível carregar o diário da sua conta.')}
+        </p>
+        <button
+          className="button button-secondary"
+          type="button"
+          onClick={() => {
+            setJournalStatus('loading')
+            retryJournal((attempt) => attempt + 1)
+          }}
+        >
+          {t('Retry journal', 'Tentar carregar o diário')}
+        </button>
+        {path !== '/settings' && (
+          <LinkButton to="/settings" secondary>
+            {t('Account settings', 'Configurações da conta')}
+          </LinkButton>
+        )}
+      </section>
+    ) : (
+      <p role="status">{t('Loading your account journal…', 'Carregando o diário da sua conta…')}</p>
+    )
   return (
     <AppProvider value={value}>
       <button className="skip" onClick={skip}>
@@ -279,7 +332,10 @@ function PracticeApp({
       ) : (
         <Shell path={path}>
           <Suspense fallback={<p role="status">{t('Loading practice…', 'Carregando prática…')}</p>}>
-            <Route key={path} path={path} t={t} />
+            {!journalReady && !path.startsWith('/account') && journalNotice}
+            {(journalReady || path.startsWith('/account') || path === '/settings') && (
+              <Route key={path} path={path} t={t} />
+            )}
           </Suspense>
         </Shell>
       )}

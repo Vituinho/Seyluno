@@ -6,7 +6,7 @@ import { authFor } from './auth'
 import { accounts } from './account'
 import { hasAssessment, signAssessment } from './assessment'
 import { battles } from './battle'
-import { patchSchema, readJournal, writeJournal } from './journal'
+import { cursorSchema, patchSchema, readJournalPage, writeJournal } from './journal'
 import {
   continueConversation,
   evaluateRetry,
@@ -46,14 +46,12 @@ api.get('/api/session', async (c) => {
     c.req.header('Cookie') && auth
       ? await auth.api.getSession({ headers: c.req.raw.headers, query: { disableRefresh: true } })
       : null
-  if (!session?.user.emailVerified)
-    return c.json({ enabled: !!auth, ai: false, user: null, journal: null })
+  if (!session?.user.emailVerified) return c.json({ enabled: !!auth, ai: false, user: null })
   const { id, name, email } = session.user
   return c.json({
     enabled: true,
     ai: tutorEnabled(c.env),
     user: { id, name, email },
-    journal: await readJournal(c.env.DB, id),
   })
 })
 
@@ -79,6 +77,13 @@ privateApi.use('/tutor/*', async (c, next) => {
   if (c.req.header('x-seyluno-account') !== c.var.user.id)
     return c.json({ error: 'account_changed' }, 409)
   await next()
+})
+privateApi.get('/journal', async (c) => {
+  const query = c.req.query()
+  const cursor = Object.keys(query).length ? cursorSchema.safeParse(query) : null
+  if (cursor && !cursor.success) return c.json({ error: 'invalid_cursor' }, 400)
+  const page = await readJournalPage(c.env.DB, c.var.user.id, cursor?.data ?? null)
+  return page ? c.json(page) : c.json({ error: 'journal_updated' }, 409)
 })
 privateApi.patch('/journal', async (c) => {
   const input = patchSchema.safeParse(await c.req.json().catch(() => null))

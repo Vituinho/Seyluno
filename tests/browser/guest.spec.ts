@@ -55,11 +55,17 @@ test('a configured conversation retries cleanly after a provider failure', async
         enabled: true,
         ai: true,
         user: { id: 'local-browser-fixture', name: 'Casey', email: 'casey@example.test' },
-        journal: { locale: 'en', theme: 'light', profile: null, events: [] },
       },
     }),
   )
-  await page.route('**/api/journal', (route) => route.fulfill({ json: { saved: true } }))
+  await page.route('**/api/journal', (route) =>
+    route.fulfill({
+      json:
+        route.request().method() === 'GET'
+          ? { preferences: { locale: 'en', theme: 'light', profile: null }, events: [], next: null }
+          : { saved: true },
+    }),
+  )
   await page.route('**/api/tutor/conversation', (route) => {
     requests.push(route.request().postDataJSON())
     if (requests.length === 1)

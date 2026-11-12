@@ -1,7 +1,14 @@
 import { devices, expect, test } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
-import { accountLink, createAccount, samplePassword, testEmail } from './account-fixture'
+import {
+  accountLink,
+  createAccount,
+  openTestDatabase,
+  samplePassword,
+  testEmail,
+} from './account-fixture'
 import { completeLesson } from '../complete-lesson'
+import { words } from '../../src/domain/course'
 
 const a1BattleAnswers: Record<string, string> = {
   'You eat soup with this.': 'spoon',
@@ -36,6 +43,17 @@ test('browser account onboarding, sign-out, login, and progress recovery', async
   )
   await completeLesson(page, 'corner-cafe')
   await synced
+  await page.goto('/#/guessword/classic')
+  await page.getByRole('button', { name: 'Start game' }).click()
+  const definition = await page.locator('.round-prompt').textContent()
+  const word = words.find((item) => item.definition === definition)!
+  const gameSynced = page.waitForResponse(
+    (response) => response.url().endsWith('/api/journal') && response.ok(),
+  )
+  await page.keyboard.type(word.text)
+  await page.keyboard.press('Enter')
+  await expect(page.getByText('Correct answer', { exact: true })).toBeVisible()
+  await gameSynced
   await page.getByRole('link', { name: 'Profile and settings' }).click()
   await page.getByRole('button', { name: 'Sign out' }).click()
   await expect(page.getByText('Guest practice stays in this browser.')).toBeVisible()
@@ -49,6 +67,7 @@ test('browser account onboarding, sign-out, login, and progress recovery', async
     .getByRole('link', { name: 'Progress' })
     .click()
   await expect(page.getByText('1 lesson', { exact: true })).toBeVisible()
+  await expect(page.getByText('1 correct out of 1')).toBeVisible()
 })
 
 test('mailbox activation and recovery revoke sessions and consume the link', async ({
@@ -113,7 +132,7 @@ test('separate accounts keep separate journals and can delete their account data
   })
   try {
     const { headers } = await createAccount(first, 'First')
-    await createAccount(second, 'Second')
+    const { headers: secondHeaders } = await createAccount(second, 'Second')
     const event = {
       id: randomUUID(),
       at: Date.now(),
@@ -126,8 +145,11 @@ test('separate accounts keep separate journals and can delete their account data
     expect((await second.patch('/api/journal', { headers, data: { events: [event] } })).status()).toBe(
       409,
     )
-    expect((await (await first.get('/api/session')).json()).journal.events).toHaveLength(1)
-    expect((await (await second.get('/api/session')).json()).journal.events).toHaveLength(0)
+    expect((await (await first.get('/api/journal', { headers })).json()).events).toHaveLength(1)
+    expect(
+      (await (await second.get('/api/journal', { headers: secondHeaders })).json()).events,
+    ).toHaveLength(0)
+    expect((await second.get('/api/journal', { headers })).status()).toBe(409)
     expect(
       (
         await first.patch('/api/journal', {
@@ -141,6 +163,14 @@ test('separate accounts keep separate journals and can delete their account data
       (await first.post('/api/auth/delete-user', { headers, data: { password: samplePassword } })).ok(),
     ).toBe(true)
     expect((await (await first.get('/api/session')).json()).user).toBeNull()
+    const db = openTestDatabase()
+    try {
+      const id = headers['X-Seyluno-Account']
+      expect(db.prepare('SELECT id FROM user WHERE id = ?').get(id)).toBeUndefined()
+      expect(db.prepare('SELECT id FROM learning_event WHERE user_id = ?').get(id)).toBeUndefined()
+    } finally {
+      db.close()
+    }
   } finally {
     await first.dispose()
     await second.dispose()
@@ -311,16 +341,16 @@ test('production landing and local journal latency smoke check', async ({
     extraHTTPHeaders: { Origin: baseURL!, 'CF-Connecting-IP': '192.0.2.41' },
   })
   try {
-    await createAccount(client, 'Performance fixture')
+    const { headers } = await createAccount(client, 'Performance fixture')
     const readStart = performance.now()
-    const session = await (await client.get('/api/session')).json()
+    const journal = await (await client.get('/api/journal', { headers })).json()
     const journalReadMs = Math.round(performance.now() - readStart)
-    expect(session.user).toBeTruthy()
+    expect(journal.events).toEqual([])
     const writeStart = performance.now()
     expect(
       (
         await client.patch('/api/journal', {
-          headers: { 'X-Seyluno-Account': session.user.id },
+          headers,
           data: {
             events: [
               {

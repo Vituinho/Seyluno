@@ -6,8 +6,9 @@ import { defaultProfile, dueSkills, streak, type Profile } from '../domain/learn
 import { Brand, CafeFigure, LinkButton, LocaleControl, PageTitle, ThemeControl } from '../ui'
 
 export function Landing() {
-  const { journal, t } = useApp()
-  const start = journal.profile ? '/today' : '/onboarding'
+  const { account, journal, t } = useApp()
+  const returning = !!(account.user || journal.profile)
+  const start = returning ? '/today' : '/onboarding'
   return (
     <>
       <header className="site-header">
@@ -46,7 +47,7 @@ export function Landing() {
             </p>
             <div className="actions">
               <LinkButton to={start}>
-                {journal.profile
+                {returning
                   ? t('Continue learning', 'Continuar aprendendo')
                   : t('Start learning', 'Começar a aprender')}
               </LinkButton>

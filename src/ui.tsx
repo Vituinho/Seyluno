@@ -31,12 +31,13 @@ export function Brand() {
 }
 
 export function LocaleControl() {
-  const { journal, setLocale, t } = useApp()
+  const { account, journal, setLocale, t } = useApp()
   return (
     <label className="locale-control">
       <span className="sr-only">{t('Interface language', 'Idioma da interface')}</span>
       <select
         value={journal.locale}
+        disabled={!account.journalReady}
         onChange={(event) => setLocale(event.target.value === 'pt-BR' ? 'pt-BR' : 'en')}
       >
         <option value="en">EN</option>
@@ -47,7 +48,7 @@ export function LocaleControl() {
 }
 
 export function ThemeControl() {
-  const { journal, setTheme, t } = useApp()
+  const { account, journal, setTheme, t } = useApp()
   const [systemDark, setSystemDark] = useState(() => matchMedia('(prefers-color-scheme: dark)').matches)
   useEffect(() => {
     const query = matchMedia('(prefers-color-scheme: dark)')
@@ -60,6 +61,7 @@ export function ThemeControl() {
     <button
       type="button"
       className="icon-button"
+      disabled={!account.journalReady}
       aria-label={
         dark ? t('Use light theme', 'Usar tema claro') : t('Use dark theme', 'Usar tema escuro')
       }
