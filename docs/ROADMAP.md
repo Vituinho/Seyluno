@@ -9,7 +9,7 @@
 
 ## Public release gates
 
-- Verify activation and recovery through the approved mail binding on the intended Cloudflare plan, including delivery and HTTPS sessions. Profile large journals and add incremental reads before scaling.
+- Verify activation and recovery through the approved mail binding on the intended Cloudflare plan, including delivery and HTTPS sessions. Measure near-capacity journal hydration before scaling and use the results to decide whether to add incremental synchronization.
 - Exercise restore and deletion in staging, profile CPU and D1 use, and test the chosen AI provider.
 - Verify browser audio on supported devices and exercise Safari and Firefox. Conduct manual assistive technology review.
 
