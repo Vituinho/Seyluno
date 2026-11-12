@@ -29,9 +29,10 @@ export class TutorUnavailable extends Error {}
 export class TutorQuotaReached extends Error {}
 
 export function tutorEnabled(env: Bindings): boolean {
-  if (!env.TUTOR_ENDPOINT || !env.TUTOR_API_KEY || !env.TUTOR_MODEL) return false
+  if (!env.TUTOR_ENDPOINT || !env.TUTOR_API_KEY?.trim() || !env.TUTOR_MODEL?.trim()) return false
   try {
-    return new URL(env.TUTOR_ENDPOINT).protocol === 'https:'
+    const url = new URL(env.TUTOR_ENDPOINT)
+    return url.protocol === 'https:' && !url.username && !url.password && !url.hash
   } catch {
     return false
   }
@@ -139,10 +140,11 @@ Give at most one actionable correction, preserving the intended meaning and acce
 }
 
 export function evaluateRetry(input: z.infer<typeof retryInput>, tutor: StructuredTutor) {
+  const { original, context, correction, skill, practice } = input.feedback
   return tutor(
     `You verify English learner retries. ${boundary}
 Pass only when the new sentence independently uses the target language pattern correctly in a different idea from the original correction. Explain briefly in English. Accept regional variants and ignore unrelated style preferences.`,
-    input,
+    { feedback: { original, context, correction, skill, practice }, answer: input.answer },
     verificationSchema,
   )
 }
