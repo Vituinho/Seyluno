@@ -33,4 +33,4 @@ The production entry script went from about 96 kB to 85 kB after gzip. That figu
 - Check actual browser voices and manual assistive technology on target devices. Browser playback supports practice and provides no pronunciation assessment.
 - Treat Word Battles as casual competition. Server scoring protects room results from client-provided scores. Players can still use outside reference material.
 
-See the [independent security findings](SECURITY.md) and [Cloudflare setup](DEPLOYMENT.md).
+See the [independent security findings](SECURITY.md) and the historical Cloudflare setup at `38f3f32:docs/DEPLOYMENT.md`.

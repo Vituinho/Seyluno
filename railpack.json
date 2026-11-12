@@ -1,0 +1,6 @@
+{
+  "$schema": "https://schema.railpack.com",
+  "packages": { "node": "24.20.0" },
+  "steps": { "build": { "commands": ["npm run build"] } },
+  "deploy": { "startCommand": "node dist-server/start.js" }
+}

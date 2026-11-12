@@ -10,6 +10,6 @@ New solo rounds prioritize due vocabulary and words that have appeared less rece
 
 ## Private battles
 
-A host picks a difficulty and shares a random private code. The host can start only with a second member present. Both players get the same three rounds and a server-defined countdown. The Worker authorizes membership, chooses the current question, checks the answer, measures elapsed time, and inserts one result per player and round. Scores do not accept client-supplied time or points. Rooms expire and scheduled cleanup removes expired rows.
+A host picks a difficulty and shares a random private code. The host can start only with a second member present. Both players get the same three rounds and a server-defined countdown. The server authorizes membership, chooses the current question, checks the answer, measures elapsed time, and inserts one result per player and round. Scores come from server time and rules. Rooms expire and scheduled cleanup removes expired rows.
 
 Battle prompts currently use a small separate word pool. Score authority prevents changes to the scoring inputs and duplicate rounds. The app assumes players can consult outside material. No public competitive ranking is derived from these rooms.

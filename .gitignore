@@ -2,6 +2,7 @@ node_modules/
 dist/
 dist-server/
 .railpack-local/
+.railway/
 .wrangler/
 wrangler.staging.json
 .dev.vars*

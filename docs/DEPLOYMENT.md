@@ -1,107 +1,86 @@
-# Cloudflare staging checklist
+# Railway deployment runbook
 
-The local configuration is `wrangler.jsonc`. Start staging from `wrangler.staging.example.json`, which uses the separate Worker and D1 name `seyluno-staging`. The staging template disables public preview URLs and email and leaves the AI provider unconfigured.
+## Service layout
 
-## 1. Completed locally
+Use the dedicated **Seyluno** project. Create an empty `staging` environment. It has its own PostgreSQL 18 service named `Postgres`, web service named `seyluno-web`, volumes, credentials, and HTTPS hostname. Add `seyluno-cron` when you are ready to schedule cleanup. Create fresh production services and secrets after staging approval. Keep PostgreSQL private in both environments. [Railway environments](https://docs.railway.com/environments) · [Private PostgreSQL](https://docs.railway.com/databases/postgresql)
 
-```sh
-npm run db:local
-npm run db:check
-npm run check
-npm run format:check
-npm run build
-npm run test:e2e
-npm audit
-npx wrangler deploy --dry-run --outdir .wrangler/phase3-local-dry-run
-npm run staging:dry-run -- --template
-```
+Railpack pins Node.js 24.20.0 and runs `npm run build`. The result contains the Vite assets in `dist/`, the Node entry points in `dist-server/`, and the SQL migrations in `migrations/postgres/`. Railway terminates HTTPS. Hono serves the app and API on one origin and binds to `0.0.0.0:$PORT`.
 
-Run the Worker suite with the accessibility audit enabled. On PowerShell, use the following commands after installing Playwright Chromium or setting `SEYLUNO_BROWSER_CHANNEL=chrome` for an installed Chrome.
-
-```powershell
-$env:SEYLUNO_SCREENSHOT_DIR = '.wrangler/phase3-a11y'
-$env:SEYLUNO_SCREENSHOT_A11Y = '1'
-npm run test:worker -- --workers=1
-```
-
-The local database should report four migrations, `quick_check = ok`, and zero foreign-key violations. Browser and Worker tests use fixture accounts and a separate local outbox. The audit should pass on 16 screens in both desktop and mobile Chromium. The staging dry run should print `seyluno-staging` as the bound D1 database and end with `--dry-run: exiting now.` See the [local outbox instructions](../README.md) for activating an existing test account.
-
-## 2. Requires your Cloudflare account
-
-After authorization, copy the template and set `account_id` to the intended Cloudflare account. Replace the placeholder hostname in both `routes[0].pattern` and `SEYLUNO_ORIGIN`. Use a dedicated hostname such as `staging.yourdomain.example` with the exact HTTPS origin and no trailing slash. Create a Cloudflare Access self-hosted application on that exact hostname and allow only approved testers before exposing the route. [Cloudflare Access for Workers](https://developers.cloudflare.com/workers/configuration/cloudflare-access/)
-
-```powershell
-if (-not (Test-Path -LiteralPath wrangler.staging.json)) {
-  Copy-Item -LiteralPath wrangler.staging.example.json -Destination wrangler.staging.json
-}
-```
+To reproduce the packaging check from a Linux shell with Railpack 0.43.0 and Docker BuildKit installed, generate the plan and load the result into the local Docker engine.
 
 ```sh
-npx wrangler whoami
-npx wrangler d1 create seyluno-staging --config wrangler.staging.json --update-config=false
+mkdir -p .railpack-local
+railpack prepare . --plan-out .railpack-local/railpack-plan.json --error-missing-start
+docker buildx build --load --tag seyluno:local-railpack \
+  --build-arg BUILDKIT_SYNTAX=ghcr.io/railwayapp/railpack-frontend:v0.43.0 \
+  -f .railpack-local/railpack-plan.json .
 ```
 
-Compare the account and database UUID returned by Wrangler with the dashboard. Paste only the staging UUID into `d1_databases[0].database_id`. Leave production exports and accounts outside staging. The checked-in template is accepted only for a dry run. The following commands should validate the file and confirm that the new D1 database resolves under the intended account.
+[Railpack CLI](https://railpack.com/reference/cli) · [Building from a plan](https://railpack.com/guides/running-railpack-in-production/)
+
+## Web variables
+
+| Variable                              | Staging value                                                                     |
+| ------------------------------------- | --------------------------------------------------------------------------------- |
+| `DATABASE_URL`                        | `${{Postgres.DATABASE_URL}}` from staging, using its `.railway.internal` hostname |
+| `SEYLUNO_ENV`                         | `staging`, matching the Railway environment name                                  |
+| `SEYLUNO_ORIGIN`                      | Exact generated or custom HTTPS staging origin without a trailing slash           |
+| `BETTER_AUTH_SECRET`                  | Fresh 32-byte random value encoded as hex, stored as a sealed variable            |
+| `SEYLUNO_MAIL_MODE`                   | `disabled` initially. Change to `staging` for approved tester delivery            |
+| `SEYLUNO_MAIL_FROM`                   | Verified Resend sender address when mail is enabled                               |
+| `SEYLUNO_TEST_EMAILS`                 | Comma-separated allowlist of up to 20 approved test addresses                     |
+| `RESEND_API_KEY`                      | Optional sealed sending key scoped to the staging sender domain                   |
+| `TUTOR_ENDPOINT`                      | Optional HTTPS Chat Completions endpoint                                          |
+| `TUTOR_MODEL`                         | Optional model supporting strict JSON Schema and `max_completion_tokens`          |
+| `TUTOR_API_KEY`                       | Optional sealed staging provider key                                              |
+| `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` | `30`                                                                              |
+
+Generate the auth secret with `node -p "require('node:crypto').randomBytes(32).toString('hex')"`. The local test suite uses `SEYLUNO_TEST_DATABASE_URL`, which belongs only in the local environment. Railway supplies `PORT`. The cron service needs only `DATABASE_URL` and `SEYLUNO_ENV`. [Variables](https://docs.railway.com/variables) · [Deployment draining](https://docs.railway.com/deployments/deployment-teardown) · [Resend email API](https://resend.com/docs/api-reference/emails/send-email)
+
+Production uses `SEYLUNO_ENV=production`, a different origin and PostgreSQL reference, a new auth secret, and separate optional provider keys. Production email uses `SEYLUNO_MAIL_MODE=provider` once live account delivery is approved.
+
+## Authorized staging setup
+
+1. Open the **Seyluno** project in Railway or create it if needed. Create an empty `staging` environment and add the PostgreSQL service with a persistent volume. Confirm its private reference before wiring the application. Keep the database TCP proxy disabled.
+2. Add `seyluno-web` using the reviewed revision after the owner authorizes its upload or push. Select Railpack and leave the repository root as the build root. Set the web variables above and configure the HTTPS hostname. For invited-only trials, put the hostname behind the approved access layer and verify access on both page and API routes before sharing it.
+3. Set the **Pre-deploy Command** to `node dist-server/migrate.js`. It uses Railway's private network and exits nonzero if a migration fails. Set the start command to `node dist-server/start.js` or use the same default from `railpack.json`. Configure the health check as `/healthz` with a 120-second timeout. Expect `200 {"status":"ok"}` after the app connects to the migrated database.
+4. Deploy staging after explicit authorization. With mail and AI unconfigured, expect `GET /api/session` to return `{"enabled":false,"ai":false,"user":null}`. Test the site, assets, and offline lessons. For account trials, enable approved mail, then verify activation, recovery, session revocation, deletion, progress persistence, and multiplayer scoring. Confirm HTTPS cookies are host-only, Secure, and HttpOnly. Verify the Railway edge supplies the actual client IP used for auth rate limits. Exercise live AI only after its credentials and usage are approved.
+5. Optionally create `seyluno-cron` from the same revision. Set its start command to `node dist-server/cleanup-job.js`, its cron schedule to `17 3 * * *` UTC, and its restart policy to Never. Leave its health check and public domain unset. Deploy it after the web migration. Expect a short run that prints deletion counts and exits. The job takes a database lock to avoid concurrent cleanup. [Pre-deploy commands](https://docs.railway.com/deployments/pre-deploy-command) · [Health checks](https://docs.railway.com/deployments/healthchecks) · [Cron jobs](https://docs.railway.com/cron-jobs)
+
+For an explicitly authorized upload from a local checkout, link only the Seyluno project and confirm the target before uploading.
 
 ```sh
-npm run staging:check
-npx wrangler d1 info seyluno-staging --config wrangler.staging.json
-npm run staging:dry-run
+railway link --project <SEYLUNO_PROJECT_ID> --environment staging --service seyluno-web
+railway status
+railway up --environment staging --service seyluno-web
 ```
 
-## 3. Requires manual secrets or provider setup
+[Link a project](https://docs.railway.com/cli/link) · [Upload and deploy](https://docs.railway.com/cli/up)
 
-- For the first guest smoke test, keep `SEYLUNO_MAIL_MODE=disabled` and the AI settings absent. After the staging Worker exists and secret changes are authorized, set a fresh `BETTER_AUTH_SECRET` through the interactive command below. The staging Worker uses a separate cookie prefix and its own D1 sessions.
-- For authorized mail tests, set `SEYLUNO_MAIL_MODE=staging`, `SEYLUNO_MAIL_FROM` to an approved sender, and `SEYLUNO_TEST_EMAILS` to comma-separated approved test addresses. Add a `send_email` binding named `ACCOUNT_EMAIL` with `allowed_destination_addresses` listing the same addresses. Verify those destinations in Cloudflare. The Worker applies the same allowlist to activation and recovery. Arbitrary-recipient delivery requires a Workers Paid plan. [Send bindings](https://developers.cloudflare.com/email-service/configuration/send-bindings/) · [Email pricing](https://developers.cloudflare.com/email-service/platform/pricing/)
-- For authorized AI tests, set `TUTOR_ENDPOINT` to the provider’s HTTPS Chat Completions endpoint and `TUTOR_MODEL` to a model that accepts strict JSON Schema and `max_completion_tokens`. Use a separate staging provider key. Store it as a Worker secret. With no live key, the local tests exercise transport, validation, failures, and quota with fixtures.
+## Database migration and rollback
 
-In `wrangler.staging.json`, the top-level mail binding should have this shape. Replace the example address and put the same address in `vars.SEYLUNO_TEST_EMAILS`.
+Run `npm run build` followed by `npm run db:migrate` locally. It applies PostgreSQL migration files atomically under an advisory lock and verifies their checksums on subsequent runs. In Railway the pre-deploy command does the same work. Keep schema changes compatible with the previous app version through the rollback window.
 
-```json
-{
-  "send_email": [{ "name": "ACCOUNT_EMAIL", "allowed_destination_addresses": ["tester@example.test"] }]
-}
-```
+Before changing a nonempty database, take a Railway volume backup and rehearse a logical restore on an isolated PostgreSQL instance. Run the following from an authorized host with private database access, using PostgreSQL client tools compatible with the server.
 
 ```sh
-npx wrangler secret put BETTER_AUTH_SECRET --config wrangler.staging.json
-npx wrangler secret put TUTOR_API_KEY --config wrangler.staging.json
+pg_dump --format=custom --no-owner --no-privileges --file seyluno.dump "$DATABASE_URL"
+pg_restore --list seyluno.dump
+pg_restore --exit-on-error --no-owner --no-privileges --dbname "$RESTORE_DATABASE_URL" seyluno.dump
 ```
 
-Secret commands can update the active Worker. Run them only in the authorized staging release window. For a local live test after approval, put those three AI settings in ignored `.dev.vars`, restart the local Worker, sign in with a local test account, and turn off the sample coach. Submit a continuing-state example, then submit a different sentence using the corrected structure. A live provider response and actual delivery remain staging checks.
+Use a fresh restore target. Compare table counts, journal counts per learner, and representative account and game flows. Restrict access to backups, which contain credential hashes, session records, and learner text. A Railway deployment rollback restores the selected image and its variables. Recheck its database reference and compatibility with the current schema before confirming. A Railway volume restore remounts the service to a restored volume. To validate data before switching the web service, pause writes and use the logical restore procedure with a separate PostgreSQL instance. [Railway volume backups](https://docs.railway.com/volumes/backups) · [Deployment rollback](https://docs.railway.com/deployments/deployment-actions#rollback)
 
-## 4. Requires an authorized staging deployment
+### Cloudflare source inventory and cutover
 
-Recheck the target before any write. Record the current D1 Time Travel bookmark and, for an existing staging Worker, the active version. Skip `versions list` during first-time setup. Apply the reviewed migrations to the dedicated database, then package and deploy the staging Worker.
+The default local D1 store had zero users, journal events, rooms, and outbox entries. Eleven older Playwright D1 stores were empty or contained only synthetic `@example.test` accounts. The preserved Cloudflare configurations contain placeholder database IDs. Verify the owner's Cloudflare dashboard for any real D1 database before a cutover. No D1 data was copied to PostgreSQL.
 
-```sh
-npm run build
-npm run staging:check
-npx wrangler versions list --config wrangler.staging.json
-npx wrangler d1 time-travel info seyluno-staging --config wrangler.staging.json
-npx wrangler d1 migrations list DB --config wrangler.staging.json --remote
-npx wrangler d1 migrations apply DB --config wrangler.staging.json --remote
-npx wrangler d1 migrations list DB --config wrangler.staging.json --remote
-npm run staging:dry-run
-npx wrangler deploy --config wrangler.staging.json
-```
+If a source with learner data is found, stop cutover and authorize a read-only export from the identified database. Keep the original D1 store and the protected export. Rehearse conversion in isolated PostgreSQL using the original D1 migrations as the schema reference. Preserve learner IDs, credential hashes, journal events and preferences, and any agreed multiplayer history. Establish new sessions and recovery links on Railway. Check row counts, relationships, journal revision counts, and sample login and recovery before enabling writes. Record a write cutoff and a fallback plan for any records created after that cutoff.
 
-After the migration, expect no pending entries. Verify that an unauthenticated browser cannot reach the app or API through Access. For an approved tester on the initial guest deployment, `GET /api/session` should return `{"enabled":false,"ai":false,"user":null}`. Exercise guest and offline lessons, then activation, recovery, session revocation, deletion, journal sync, and battles when accounts are enabled. Confirm host-only secure session cookies, rejection of unapproved recipients, and staging-only data in the dashboard. With an authorized AI key, verify writing, retries, and conversations against real responses and confirm usage limits.
+Cloudflare configuration and SQL remain in Git. The runnable Worker and its original lockfile are at `e887cef`. Use a separate checkout of that commit for a legacy rollback, and keep the existing D1 state intact.
 
-**Rollback.** Roll back code and assets to a previously verified staging version with `npx wrangler rollback <VERSION_ID> --config wrangler.staging.json`. If no previous version exists, restrict access to the staging hostname while investigating. Reload open app tabs after rollback because journal reads changed in Phase 3. This phase adds no schema migration. Worker rollback leaves D1 data as-is. If an earlier staging migration requires data restoration, pause writes and confirm the exact staging UUID and bookmark before using `npx wrangler d1 time-travel restore seyluno-staging --config wrangler.staging.json --bookmark <BOOKMARK>`. That operation replaces the database in place. Keep mail disabled during any rollback to code without the staging recipient guard. [Worker rollbacks](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/) · [D1 Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/)
+## Costs and production gates
 
-## 5. Production blockers
+Railway meters memory, CPU, volume storage, and public egress. An illustrative staging month with 0.5 GB average combined RAM, 0.05 average vCPU, a 1 GB volume, and 2 GB public egress is about **US$6.25 in metered usage** before plan minimums, included usage, backup storage, taxes, and external providers. Production and continuously running staging each consume resources. Use the staging usage page to replace these assumptions with measurements. [Railway pricing](https://docs.railway.com/pricing/plans) · [Cost controls](https://docs.railway.com/pricing/cost-control)
 
-Verify hosted mail delivery, live AI output and retention, secure sessions, privacy and restore procedures, and manual accessibility on target browsers. Measure CPU and D1 costs for authentication and near-capacity journal hydration on the intended plan. The session response is now small and journal pages are bounded. A large account still transfers its full history when its journal is opened.
-
-## Costs and operations
-
-Workers Free currently allows 100,000 Worker requests per day and 10 ms of CPU per HTTP request. D1 Free includes 5 million row reads and 100,000 row writes per day and 5 GB across databases. Requests for static assets bypass the Worker. Better Auth’s default password hashing and large journal reads need runtime profiling against the chosen plan. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) · [D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/) · [Static assets billing](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/)
-
-Each AI call reserves quota in D1 before contacting the provider. Current limits are 10 requests per account per UTC day and 200 across the project per UTC day. A retry reserves its own call. Each call caps completion at 650 tokens and sends at most 8 KiB of learner data plus the system prompt. Monitor provider billing alongside the reservation count. Battle polling and journal reads drive D1 read volume. Event inserts, indexes, auth, and quota accounting drive writes.
-
-Monitor request latency, CPU-limit failures, D1 rows and storage, and provider errors. Use D1 Time Travel to plan restore points and keep protected exports for migrations as appropriate. Rehearse recovery against a staging database and verify account deletion handling across backups. [D1 Time Travel and backups](https://developers.cloudflare.com/d1/reference/time-travel/)
-
-## Local performance baseline
-
-The November 11, 2026 production build emitted approximately 96 kB of initial JavaScript and 5 kB of CSS after gzip. A desktop Chromium run against the local Worker measured a 53 ms landing load, 0.0037 cumulative layout shift, and 82 ms from the Playwright onboarding click to the visible heading. The authenticated session read took 77 ms and a single-event journal write took 89 ms. These loopback samples include the local client and Worker overhead. Measure representative workloads and D1 query costs in staging before setting production targets.
+Before production, verify live email and AI with authorized test credentials, proxy and cookie behavior, backup restoration, browser accessibility, privacy and retention practices, and PostgreSQL load on the intended plan. Measure full account journal hydration over a realistic network. The session is small and journal pages are bounded. The browser still reads the full history before enabling account practice.

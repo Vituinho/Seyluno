@@ -13,28 +13,36 @@ npm ci
 npm run dev
 ```
 
-Vite prints the local URL. Guest onboarding, lessons, review, the sample writing coach, and solo games work with this command alone.
+Vite prints the local URL for guest lessons, review, the sample coach, and solo games.
 
-To try accounts and private Word Battles, copy `.dev.vars.example` to `.dev.vars` and fill in a local Better Auth secret. Generate one with `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"`.
+For accounts and private Word Battles, use a dedicated local PostgreSQL 18 instance. If this workspace already has a Seyluno database and an ignored `.env`, reuse them. To start a fresh local database with Docker in PowerShell:
+
+```powershell
+$env:POSTGRES_PASSWORD = node -p "require('node:crypto').randomBytes(24).toString('hex')"
+docker run --detach --name seyluno-postgres --publish 127.0.0.1:55437:5432 --env POSTGRES_PASSWORD --env POSTGRES_USER=seyluno --env POSTGRES_DB=seyluno_local --volume seyluno-postgres-data:/var/lib/postgresql postgres:18-alpine
+docker exec seyluno-postgres pg_isready -U seyluno -d seyluno_local
+if (-not (Test-Path -LiteralPath .env)) {
+  Copy-Item -LiteralPath .env.example -Destination .env
+}
+```
+
+Put that password in the two PostgreSQL URLs in `.env`. Set `BETTER_AUTH_SECRET` to a fresh value from `node -p "require('node:crypto').randomBytes(32).toString('hex')"`.
 
 ```sh
 npm run build
-npm run db:local
-npm run db:check
-npm run dev:worker
+npm run db:migrate
+npm start
 ```
 
-Open the Worker URL printed by Wrangler, normally `http://127.0.0.1:8787`. The tutor uses the labeled sample coach until you configure a compatible provider. Browser voices handle listening and shadowing when available.
+Open [the local app](http://127.0.0.1:8787). Node serves the compiled frontend, service worker, and API on this origin. The bundled lessons and vocabulary need no database seed.
 
-`db:check` reports SQLite integrity, foreign-key violations, applied migrations, and aggregate account and outbox counts. Expect `ok`, zero foreign-key rows, and migrations `0001` through `0004`. The five lessons and 26 vocabulary entries are bundled with the app. A fresh D1 database needs no content seed.
+Register a local test address and retrieve its current activation or recovery link from the PostgreSQL outbox. For the container above:
 
-Local accounts use the loopback mail outbox enabled in `.dev.vars.example`. After registering or requesting account recovery, retrieve the link for your local test address from your own terminal.
-
-```sh
-npx wrangler d1 execute DB --local --command "SELECT purpose, url FROM local_account_mail WHERE recipient = 'learner@example.test' AND expires_at > unixepoch() * 1000 ORDER BY created_at DESC LIMIT 1"
+```powershell
+docker exec seyluno-postgres psql -U seyluno -d seyluno_local -c "SELECT purpose, url FROM local_account_mail WHERE recipient = 'learner@example.test' AND expires_at > extract(epoch FROM now()) * 1000 ORDER BY created_at DESC LIMIT 1"
 ```
 
-Open the link in your local browser and choose a password. For a pre-Phase 2 local installation, add `SEYLUNO_MAIL_MODE=local` to the existing `.dev.vars`, run the new local migrations, and use the recovery form to activate an existing account. Keep these one-use links private.
+Open the link in the local browser and choose a password. Keep these one-use links private. The local outbox runs on loopback and the sample coach remains available with no live AI credentials.
 
 ## Verify
 
@@ -44,11 +52,9 @@ npm run format:check
 npm run build
 npx playwright install chromium
 npm run test:e2e
-npm run test:worker
+npm run test:server
 ```
 
-Set `SEYLUNO_BROWSER_CHANNEL=chrome` to use an installed Chrome instead. Worker tests build on `dist` and apply migrations to a fresh local D1 database under `.wrangler`.
+Set `SEYLUNO_BROWSER_CHANNEL=chrome` to use installed Chrome. The server suite creates and drops its own schema at the explicit loopback `SEYLUNO_TEST_DATABASE_URL`. For the desktop and mobile axe audit, set `SEYLUNO_SCREENSHOT_DIR=test-results/review` and `SEYLUNO_SCREENSHOT_A11Y=1` before running it.
 
-Run `npm run staging:dry-run -- --template` to package the separate staging configuration locally. [Staging checklist](docs/DEPLOYMENT.md)
-
-[Product](docs/PRODUCT.md) · [Architecture](docs/ARCHITECTURE.md) · [Learning engine](docs/LEARNING_ENGINE.md) · [GuessWord](docs/GUESSWORD.md) · [Design](docs/DESIGN_SYSTEM.md) · [Security](docs/SECURITY.md) · [Cloudflare](docs/DEPLOYMENT.md) · [Phase 3 validation](docs/PHASE_3.md) · [Roadmap](docs/ROADMAP.md)
+[Railway runbook](docs/DEPLOYMENT.md) · [Phase 4 validation](docs/PHASE_4.md) · [Architecture](docs/ARCHITECTURE.md) · [Security](docs/SECURITY.md) · [GuessWord](docs/GUESSWORD.md) · [Product](docs/PRODUCT.md) · [Roadmap](docs/ROADMAP.md)

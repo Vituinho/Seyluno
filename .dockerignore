@@ -1,0 +1,13 @@
+.git
+.wrangler
+.railpack-local
+.railway
+.env*
+.dev.vars*
+wrangler.staging.json
+node_modules
+dist
+dist-server
+coverage
+playwright-report
+test-results
