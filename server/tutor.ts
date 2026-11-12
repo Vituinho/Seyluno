@@ -7,6 +7,7 @@ import {
   type Scenario,
 } from '../src/domain/conversation'
 import type { Bindings } from './types'
+import { violates } from './database'
 
 const initialSchema = z.object({
   original: z.string().trim().min(1).max(1800),
@@ -41,19 +42,17 @@ export function tutorEnabled(env: Bindings): boolean {
 export async function reserveCall(db: Bindings['DB'], userId: string): Promise<void> {
   const day = new Date().toISOString().slice(0, 10)
   try {
-    const used = await db
-      .prepare(
-        `
-      INSERT INTO tutor_usage(day, user_id, calls) VALUES (?, ?, 1)
-      ON CONFLICT(day, user_id) DO UPDATE SET calls = calls + 1 WHERE calls < 10
+    const used = await db.query(
+      `
+      INSERT INTO tutor_usage(day, user_id, calls) VALUES ($1, $2, 1)
+      ON CONFLICT(day, user_id) DO UPDATE SET calls = tutor_usage.calls + 1 WHERE tutor_usage.calls < 10
       RETURNING calls
-    `,
-      )
-      .bind(day, userId)
-      .first()
-    if (!used) throw new TutorQuotaReached()
+      `,
+      [day, userId],
+    )
+    if (!used.rowCount) throw new TutorQuotaReached()
   } catch (error) {
-    if (error instanceof Error && error.message.includes('calls <= 200')) throw new TutorQuotaReached()
+    if (violates(error, 'tutor_budget_limit')) throw new TutorQuotaReached()
     throw error
   }
 }

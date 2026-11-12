@@ -2,7 +2,15 @@ import { betterAuth } from 'better-auth'
 import { accountLinkSeconds, accountMail } from './mail'
 import type { Bindings } from './types'
 
+const instances = new WeakMap<Bindings, ReturnType<typeof createAuth>>()
+export const clientIpHeader = 'x-seyluno-client-ip'
+
 export function authFor(env: Bindings) {
+  if (!instances.has(env)) instances.set(env, createAuth(env))
+  return instances.get(env) ?? null
+}
+
+function createAuth(env: Bindings) {
   if (!env.SEYLUNO_ORIGIN || !env.BETTER_AUTH_SECRET || env.BETTER_AUTH_SECRET.length < 32) return null
   let origin: URL
   try {
@@ -34,9 +42,10 @@ export function authFor(env: Bindings) {
       },
       onPasswordReset: async ({ user }) => {
         if (!user.emailVerified) {
-          await env.DB.prepare('UPDATE user SET emailVerified = 1 WHERE id = ? AND email = ?')
-            .bind(user.id, user.email)
-            .run()
+          await env.DB.query('UPDATE "user" SET "emailVerified" = true WHERE id = $1 AND email = $2', [
+            user.id,
+            user.email,
+          ])
         }
       },
     },
@@ -58,7 +67,7 @@ export function authFor(env: Bindings) {
     advanced: {
       useSecureCookies: !local,
       ...(env.SEYLUNO_ENV === 'staging' ? { cookiePrefix: 'seyluno-staging' } : {}),
-      ipAddress: { ipAddressHeaders: ['cf-connecting-ip'] },
+      ipAddress: { ipAddressHeaders: [clientIpHeader] },
     },
   })
 }

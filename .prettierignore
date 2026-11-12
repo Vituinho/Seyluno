@@ -1,4 +1,6 @@
 dist
+dist-server
+.railpack-local
 .wrangler
 test-results
 playwright-report

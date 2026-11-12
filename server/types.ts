@@ -1,7 +1,7 @@
-import type { D1Database } from '@cloudflare/workers-types'
+import type { Pool } from 'pg'
 
 export interface Bindings {
-  DB: D1Database
+  DB: Pool
   SEYLUNO_ENV?: string
   SEYLUNO_ORIGIN?: string
   BETTER_AUTH_SECRET?: string
@@ -16,7 +16,7 @@ export interface Bindings {
   TUTOR_MODEL?: string
 }
 
-export type WorkerEnv = {
-  Bindings: Bindings
+export type AppEnv = {
+  Bindings: { runtime: Bindings; clientIp: string }
   Variables: { user: { id: string; name: string; email: string } }
 }

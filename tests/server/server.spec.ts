@@ -1,10 +1,11 @@
-import { devices, expect, test } from '@playwright/test'
+import { devices, expect } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 import {
   accountLink,
   createAccount,
   openTestDatabase,
   samplePassword,
+  test,
   testEmail,
 } from './account-fixture'
 import { completeLesson } from '../complete-lesson'
@@ -27,7 +28,7 @@ test('browser account onboarding, sign-out, login, and progress recovery', async
   await page.getByLabel('Email').fill(email)
   await page.getByRole('button', { name: 'Send activation link' }).click()
   await expect(page.getByRole('heading', { name: 'Check your email' })).toBeVisible()
-  await page.goto(accountLink(email, 'activate'))
+  await page.goto(await accountLink(email, 'activate'))
   await page.getByLabel('New password', { exact: true }).fill(samplePassword)
   await page.getByLabel('Confirm new password').fill(samplePassword)
   await page.getByRole('button', { name: 'Save password' }).click()
@@ -86,7 +87,7 @@ test('mailbox activation and recovery revoke sessions and consume the link', asy
     const register = await owner.post('/api/auth/sign-up/email', { data: { name: 'Owner', email } })
     expect(register.status()).toBe(200)
     expect((await (await owner.get('/api/session')).json()).user).toBeNull()
-    const activation = new URL(accountLink(email, 'activate')).hash.split('/').at(-1)
+    const activation = new URL(await accountLink(email, 'activate')).hash.split('/').at(-1)
     expect(
       (
         await owner.post('/api/auth/reset-password', {
@@ -103,12 +104,19 @@ test('mailbox activation and recovery revoke sessions and consume the link', asy
     })
     expect(known.status()).toBe(200)
     expect(await known.json()).toEqual(await unknown.json())
-    const recovery = new URL(accountLink(email, 'recover')).hash.split('/').at(-1)
+    const recovery = new URL(await accountLink(email, 'recover')).hash.split('/').at(-1)
     const data = { token: recovery, newPassword }
     expect((await owner.post('/api/auth/reset-password', { data })).ok()).toBe(true)
     expect((await otherDevice.post('/api/auth/reset-password', { data })).status()).toBe(400)
     expect((await (await otherDevice.get('/api/session')).json()).user).toBeNull()
-    expect((await owner.post('/api/auth/sign-in/email', { data: login })).ok()).toBe(false)
+    expect((await owner.post('/api/auth/sign-in/email', { data: login })).status()).toBe(401)
+    // Both clients share the loopback IP. Start a fresh rate-limit window for the final login.
+    const db = openTestDatabase()
+    try {
+      await db.query('DELETE FROM "rateLimit"')
+    } finally {
+      await db.end()
+    }
     expect(
       (await owner.post('/api/auth/sign-in/email', { data: { email, password: newPassword } })).ok(),
     ).toBe(true)
@@ -116,6 +124,29 @@ test('mailbox activation and recovery revoke sessions and consume the link', asy
     await owner.dispose()
     await otherDevice.dispose()
   }
+})
+
+test('direct Node requests share the actual IP rate limit despite spoofed proxy headers', async ({
+  request,
+  baseURL,
+}) => {
+  const email = testEmail()
+  const statuses = []
+  for (let attempt = 1; attempt <= 4; attempt++) {
+    const fakeIp = `192.0.2.${attempt}`
+    const response = await request.post('/api/auth/sign-in/email', {
+      headers: {
+        Origin: baseURL!,
+        'X-Real-IP': fakeIp,
+        'X-Railway-Edge': 'fixture',
+        'X-Forwarded-For': fakeIp,
+        'X-Seyluno-Client-IP': fakeIp,
+      },
+      data: { email, password: samplePassword },
+    })
+    statuses.push(response.status())
+  }
+  expect(statuses).toEqual([401, 401, 401, 429])
 })
 
 test('separate accounts keep separate journals and can delete their account data', async ({
@@ -166,10 +197,12 @@ test('separate accounts keep separate journals and can delete their account data
     const db = openTestDatabase()
     try {
       const id = headers['X-Seyluno-Account']
-      expect(db.prepare('SELECT id FROM user WHERE id = ?').get(id)).toBeUndefined()
-      expect(db.prepare('SELECT id FROM learning_event WHERE user_id = ?').get(id)).toBeUndefined()
+      expect((await db.query('SELECT id FROM "user" WHERE id = $1', [id])).rows).toHaveLength(0)
+      expect(
+        (await db.query('SELECT id FROM learning_event WHERE user_id = $1', [id])).rows,
+      ).toHaveLength(0)
     } finally {
-      db.close()
+      await db.end()
     }
   } finally {
     await first.dispose()
@@ -195,9 +228,13 @@ test('a private room starts with two players and accepts one score per player an
     expect(
       (await outsider.post('/api/battles', { headers: hostHeaders, data: { level: 'A1' } })).status(),
     ).toBe(409)
-    const created = await host.post('/api/battles', { headers: hostHeaders, data: { level: 'A1' } })
-    expect(created.status()).toBe(201)
-    const { code } = await created.json()
+    const rooms = await Promise.all([
+      host.post('/api/battles', { headers: hostHeaders, data: { level: 'A1' } }),
+      host.post('/api/battles', { headers: hostHeaders, data: { level: 'A1' } }),
+    ])
+    expect(rooms.map((response) => response.status()).sort()).toEqual([200, 201])
+    const { code } = await rooms[0].json()
+    expect(await rooms[1].json()).toEqual({ code })
     const path = `/api/battles/${code}`
     expect((await outsider.get(path, { headers: outsiderHeaders })).status()).toBe(404)
     expect((await host.post(`${path}/start`, { headers: hostHeaders, data: {} })).status()).toBe(409)
@@ -299,6 +336,8 @@ test('the production shell and session endpoint send their security and cache he
   const session = await request.get('/api/session')
   expect(session.headers()['cache-control']).toBe('no-store')
   expect(await session.json()).toMatchObject({ enabled: true, ai: false, user: null })
+  expect(await (await request.get('/healthz')).json()).toEqual({ status: 'ok' })
+  expect((await request.get('/sw.js')).headers()['cache-control']).toBe('no-cache')
 })
 
 test('production landing and local journal latency smoke check', async ({

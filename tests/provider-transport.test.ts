@@ -1,39 +1,19 @@
-import { readFileSync } from 'node:fs'
-import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import {
-  provider,
-  reserveCall,
-  TutorQuotaReached,
-  TutorUnavailable,
-  tutorEnabled,
-} from '../worker/tutor'
-import type { Bindings } from '../worker/types'
+import { provider, TutorQuotaReached, TutorUnavailable, tutorEnabled } from '../server/tutor'
+import type { Bindings } from '../server/types'
 
 const endpoint = 'https://provider.example/v1/chat/completions'
 const schema = z.strictObject({ reply: z.string().max(20) })
 const response = (reply: unknown) =>
   Response.json({ choices: [{ message: { content: JSON.stringify(reply) } }] })
-const day = () => new Date().toISOString().slice(0, 10)
-let db: DatabaseSync
+let reserve: ReturnType<typeof vi.fn>
 let env: Bindings
 
 beforeEach(() => {
-  db = new DatabaseSync(':memory:')
-  db.exec(readFileSync(new URL('../migrations/0001_accounts.sql', import.meta.url), 'utf8'))
-  db.exec(
-    "INSERT INTO user(id, name, email, createdAt, updatedAt) VALUES ('fixture', 'Test', 'tutor@example.test', '', '')",
-  )
-  const binding = {
-    prepare: (sql: string) => ({
-      bind: (...values: SQLInputValue[]) => ({
-        first: async () => db.prepare(sql).get(...values) ?? null,
-      }),
-    }),
-  } as unknown as Bindings['DB']
+  reserve = vi.fn().mockResolvedValue({ rowCount: 1 })
   env = {
-    DB: binding,
+    DB: { query: reserve } as unknown as Bindings['DB'],
     TUTOR_ENDPOINT: endpoint,
     TUTOR_MODEL: 'fixture-model',
     TUTOR_API_KEY: 'fixture-only-key',
@@ -42,11 +22,9 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals()
-  db.close()
 })
 
-const used = () =>
-  db.prepare("SELECT calls FROM tutor_usage WHERE user_id = 'fixture'").get()?.calls ?? 0
+const used = () => reserve.mock.calls.length
 
 describe('provider transport and quota', () => {
   it('sends a bounded structured request and counts both attempts when a 503 is retried', async () => {
@@ -107,23 +85,15 @@ describe('provider transport and quota', () => {
     expect(used()).toBe(1)
   })
 
-  it('enforces the daily account limit before contacting the provider', async () => {
-    for (let i = 0; i < 10; i++) await reserveCall(env.DB, 'fixture')
+  it('stops before contacting the provider when a reservation is denied', async () => {
+    reserve.mockResolvedValueOnce({ rowCount: 0 })
     const send = vi.fn()
     vi.stubGlobal('fetch', send)
     await expect(provider(env, 'fixture')('Coach.', {}, schema)).rejects.toBeInstanceOf(
       TutorQuotaReached,
     )
     expect(send).not.toHaveBeenCalled()
-    expect(used()).toBe(10)
-  })
-
-  it('rolls back the account reservation when the project daily budget is exhausted', async () => {
-    db.prepare('INSERT INTO tutor_budget(day, calls) VALUES (?, 199)').run(day())
-    await reserveCall(env.DB, 'fixture')
-    await expect(reserveCall(env.DB, 'fixture')).rejects.toBeInstanceOf(TutorQuotaReached)
     expect(used()).toBe(1)
-    expect(db.prepare('SELECT calls FROM tutor_budget WHERE day = ?').get(day())?.calls).toBe(200)
   })
 
   it('requires complete HTTPS configuration without URL credentials', () => {

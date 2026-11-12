@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { demoFeedback } from '../src/domain/tutor'
-import { hasAssessment, signAssessment } from '../worker/assessment'
+import { hasAssessment, signAssessment } from '../server/assessment'
 
 test('a tutor assessment binds the validated feedback and learner account', async () => {
   const secret = crypto.randomUUID() + crypto.randomUUID()

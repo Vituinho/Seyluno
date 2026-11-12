@@ -3,7 +3,8 @@ import { z } from 'zod'
 import { battleRoundMs, battleRounds, type BattleView } from '../src/domain/battle'
 import { levels, type Level } from '../src/domain/course'
 import { answerMatches, gameScore, shuffle } from '../src/domain/guessword'
-import type { WorkerEnv, Bindings } from './types'
+import { transaction } from './database'
+import type { AppEnv, Bindings } from './types'
 
 const questions: Record<Level, [answer: string, clue: string][]> = {
   A1: [
@@ -69,17 +70,17 @@ const newCode = () =>
     .map((value) => value.toString(16).padStart(2, '0'))
     .join('')
     .toUpperCase()
-const activeRoom = (db: Bindings['DB'], code: string, now: number) =>
-  db
-    .prepare(
-      `
+const activeRoom = async (db: Bindings['DB'], code: string, now: number) => {
+  const { rows } = await db.query<Room>(
+    `
   SELECT room.*, guest.user_id AS guest_id
   FROM battle_room room LEFT JOIN battle_guest guest USING(code)
-  WHERE room.code = ? AND expires_at > ?
+  WHERE room.code = $1 AND expires_at > $2
 `,
-    )
-    .bind(code, now)
-    .first<Room>()
+    [code, now],
+  )
+  return rows[0] ?? null
+}
 const isMember = (room: Room | null, id: string): room is Room =>
   !!room && (room.host_id === id || room.guest_id === id)
 const roundQuestion = (room: Room, round: number) => {
@@ -90,7 +91,7 @@ const roundQuestion = (room: Room, round: number) => {
   return pool[index]
 }
 
-export const battles = new Hono<WorkerEnv>()
+export const battles = new Hono<AppEnv>()
 battles.use('*', async (c, next) => {
   if (c.req.header('x-seyluno-account') !== c.var.user.id)
     return c.json({ error: 'account_changed' }, 409)
@@ -108,35 +109,23 @@ battles.post('/', async (c) => {
     pool.map((_, index) => index),
     () => crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32,
   ).slice(0, battleRounds)
-  const created = await c.env.DB.prepare(
-    `
-    INSERT INTO battle_room(code, host_id, level, variant, expires_at, question_order)
-    SELECT ?, ?, ?, 0, ?, ?
-    WHERE NOT EXISTS (SELECT 1 FROM battle_room WHERE host_id = ? AND expires_at > ? AND (started_at IS NULL OR started_at + ? > ?))
-    RETURNING code
-  `,
-  )
-    .bind(
-      code,
-      id,
-      input.data.level,
-      now + roomLifetime,
-      JSON.stringify(order),
-      id,
-      now,
-      gameLength,
-      now,
+  const result = await transaction(c.env.runtime.DB, async (client) => {
+    // Serialize room creation per host, including simultaneous requests from different replicas.
+    await client.query('SELECT id FROM "user" WHERE id = $1 FOR NO KEY UPDATE', [id])
+    const existing = await client.query<{ code: string }>(
+      `SELECT code FROM battle_room WHERE host_id = $1 AND expires_at > $2
+         AND (started_at IS NULL OR started_at + $3::bigint > $2) LIMIT 1`,
+      [id, now, gameLength],
     )
-    .first<{ code: string }>()
-  if (created) return c.json(created, 201)
-  const existing = await c.env.DB.prepare(
-    `
-    SELECT code FROM battle_room WHERE host_id = ? AND expires_at > ? AND (started_at IS NULL OR started_at + ? > ?) LIMIT 1
-  `,
-  )
-    .bind(id, now, gameLength, now)
-    .first<{ code: string }>()
-  return existing ? c.json(existing) : c.json({ error: 'room_unavailable' }, 409)
+    if (existing.rows[0]) return { code: existing.rows[0].code, created: false }
+    await client.query(
+      `INSERT INTO battle_room(code, host_id, level, variant, expires_at, question_order)
+       VALUES ($1, $2, $3, 0, $4, $5)`,
+      [code, id, input.data.level, now + roomLifetime, JSON.stringify(order)],
+    )
+    return { code, created: true }
+  })
+  return c.json({ code: result.code }, result.created ? 201 : 200)
 })
 
 battles.post('/join', async (c) => {
@@ -145,16 +134,16 @@ battles.post('/join', async (c) => {
   const { code } = input.data
   const id = c.var.user.id
   const now = Date.now()
-  await c.env.DB.prepare(
+  await c.env.runtime.DB.query(
     `
     INSERT INTO battle_guest(code, user_id)
-    SELECT code, ? FROM battle_room WHERE code = ? AND expires_at > ? AND started_at IS NULL AND host_id <> ?
+    SELECT code, $1 FROM battle_room WHERE code = $2 AND expires_at > $3 AND started_at IS NULL AND host_id <> $1
+    FOR NO KEY UPDATE
     ON CONFLICT(code) DO NOTHING
   `,
+    [id, code, now],
   )
-    .bind(id, code, now, id)
-    .run()
-  const room = await activeRoom(c.env.DB, code, now)
+  const room = await activeRoom(c.env.runtime.DB, code, now)
   return isMember(room, id) ? c.json({ code }) : c.json({ error: 'room_unavailable' }, 404)
 })
 
@@ -163,31 +152,27 @@ battles.get('/:code', async (c) => {
   const code = roomCode.safeParse(c.req.param('code'))
   if (!code.success) return c.json({ error: 'room_unavailable' }, 404)
   const id = c.var.user.id
-  const room = await activeRoom(c.env.DB, code.data, now)
+  const room = await activeRoom(c.env.runtime.DB, code.data, now)
   if (!isMember(room, id)) return c.json({ error: 'room_unavailable' }, 404)
   const elapsed = room.started_at === null ? 0 : now - room.started_at
   const round = Math.max(0, Math.min(battleRounds, Math.floor(elapsed / battleRoundMs)))
   let phase: BattleView['phase'] = 'waiting'
   if (room.started_at !== null)
     phase = elapsed < 0 ? 'countdown' : round < battleRounds ? 'playing' : 'finished'
-  const scores = await c.env.DB.prepare(
+  const scores = await c.env.runtime.DB.query<{ id: string; name: string; points: number }>(
     `
-    SELECT user.id, user.name, coalesce(sum(attempt.points), 0) AS points
-    FROM user LEFT JOIN battle_attempt attempt ON attempt.user_id = user.id AND attempt.code = ?
-    WHERE user.id IN (?, ?) GROUP BY user.id ORDER BY points DESC, user.name, user.id
+    SELECT learner.id, learner.name, coalesce(sum(attempt.points), 0)::integer AS points
+    FROM "user" learner LEFT JOIN battle_attempt attempt ON attempt.user_id = learner.id AND attempt.code = $1
+    WHERE learner.id IN ($2, $3) GROUP BY learner.id ORDER BY points DESC, learner.name, learner.id
   `,
+    [room.code, room.host_id, room.guest_id],
   )
-    .bind(room.code, room.host_id, room.guest_id)
-    .all<{ id: string; name: string; points: number }>()
   const attempt =
     phase === 'playing'
-      ? await c.env.DB.prepare(
-          `
-    SELECT 1 FROM battle_attempt WHERE code = ? AND user_id = ? AND round = ?
-  `,
+      ? await c.env.runtime.DB.query(
+          'SELECT 1 FROM battle_attempt WHERE code = $1 AND user_id = $2 AND round = $3',
+          [room.code, id, round],
         )
-          .bind(room.code, id, round)
-          .first()
       : null
   return c.json<BattleView>({
     code: room.code,
@@ -202,24 +187,23 @@ battles.get('/:code', async (c) => {
           ? -elapsed
           : 0,
     question: phase === 'playing' ? roundQuestion(room, round)[1] : null,
-    submitted: !!attempt,
-    scores: scores.results.map((row) => ({ name: row.name, points: row.points, self: row.id === id })),
+    submitted: !!attempt?.rowCount,
+    scores: scores.rows.map((row) => ({ name: row.name, points: row.points, self: row.id === id })),
   })
 })
 
 battles.post('/:code/start', async (c) => {
   const now = Date.now()
-  const started = await c.env.DB.prepare(
+  const started = await c.env.runtime.DB.query(
     `
-    UPDATE battle_room SET started_at = ?, expires_at = max(expires_at, ?)
-    WHERE code = ? AND host_id = ? AND expires_at > ? AND started_at IS NULL
+    UPDATE battle_room SET started_at = $1, expires_at = greatest(expires_at, $2)
+    WHERE code = $3 AND host_id = $4 AND expires_at > $5 AND started_at IS NULL
     AND EXISTS (SELECT 1 FROM battle_guest WHERE code = battle_room.code)
     RETURNING code
   `,
+    [now + 5000, now + gameLength + 5 * 60_000, c.req.param('code'), c.var.user.id, now],
   )
-    .bind(now + 5000, now + gameLength + 5 * 60_000, c.req.param('code'), c.var.user.id, now)
-    .first()
-  return started ? c.json({ started: true }) : c.json({ error: 'room_not_ready' }, 409)
+  return started.rowCount ? c.json({ started: true }) : c.json({ error: 'room_not_ready' }, 409)
 })
 
 battles.post('/:code/attempt', async (c) => {
@@ -236,22 +220,21 @@ battles.post('/:code/attempt', async (c) => {
   if (!input.success) return c.json({ error: 'invalid_answer' }, 400)
   const id = c.var.user.id
   const now = Date.now()
-  const room = await activeRoom(c.env.DB, c.req.param('code'), now)
+  const room = await activeRoom(c.env.runtime.DB, c.req.param('code'), now)
   if (!isMember(room, id) || room.started_at === null) return c.json({ error: 'room_unavailable' }, 404)
   const elapsed = now - room.started_at
   const round = Math.floor(elapsed / battleRoundMs)
   if (round !== input.data.round || round >= battleRounds) return c.json({ error: 'round_closed' }, 409)
   const correct = answerMatches(input.data.answer, roundQuestion(room, round)[0], 'en')
   const points = gameScore(room.level, correct, false, (elapsed % battleRoundMs) / 1000, 0)
-  const attempt = await c.env.DB.prepare(
+  const attempt = await c.env.runtime.DB.query(
     `
     INSERT INTO battle_attempt(code, user_id, round, points, correct)
-    SELECT room.code, ?, ?, ?, ? FROM battle_room room LEFT JOIN battle_guest guest USING(code)
-    WHERE room.code = ? AND room.started_at = ? AND room.expires_at > ? AND ? IN (room.host_id, guest.user_id)
+    SELECT room.code, $1, $2, $3, $4 FROM battle_room room LEFT JOIN battle_guest guest USING(code)
+    WHERE room.code = $5 AND room.started_at = $6 AND room.expires_at > $7 AND $1 IN (room.host_id, guest.user_id)
     ON CONFLICT(code, user_id, round) DO NOTHING RETURNING points
   `,
+    [id, round, points, correct, room.code, room.started_at, now],
   )
-    .bind(id, round, points, Number(correct), room.code, room.started_at, now, id)
-    .first()
-  return attempt ? c.json({ correct, points }) : c.json({ error: 'round_closed' }, 409)
+  return attempt.rowCount ? c.json({ correct, points }) : c.json({ error: 'round_closed' }, 409)
 })

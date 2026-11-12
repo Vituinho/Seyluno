@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { z } from 'zod'
-import { continueConversation, evaluateRetry, evaluateWriting } from '../worker/tutor'
+import { continueConversation, evaluateRetry, evaluateWriting } from '../server/tutor'
 
 const mock =
   (reply: unknown) =>

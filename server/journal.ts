@@ -11,6 +11,7 @@ import { levels, lessons, soundPairs, wordById } from '../src/domain/course'
 import type { LearningEvent } from '../src/domain/learning'
 import { feedbackSchema } from '../src/domain/tutor'
 import { conversationModes, scenarios, turnSchema } from '../src/domain/conversation'
+import { transaction } from './database'
 import type { Bindings } from './types'
 
 const profileSchema = z.object({
@@ -113,25 +114,33 @@ export async function readJournalPage(
   userId: string,
   cursor: JournalCursor | null,
 ): Promise<JournalPage | null> {
-  const query =
-    'SELECT id, created_at, payload, length(CAST(payload AS BLOB)) AS bytes FROM learning_event WHERE user_id = ?'
-  const order = ' ORDER BY created_at, id LIMIT ?'
-  const events = cursor
-    ? db
-        .prepare(query + ' AND (created_at, id) > (?, ?)' + order)
-        .bind(userId, cursor.at, cursor.id, journalPageRows + 1)
-    : db.prepare(query + order).bind(userId, journalPageRows + 1)
-  const [prefs, rows] = await db.batch<PreferencesRow | EventRow>([
-    db
-      .prepare('SELECT profile, locale, theme, event_count FROM journal_preferences WHERE user_id = ?')
-      .bind(userId),
-    events,
-  ])
-  const row = prefs.results[0] as PreferencesRow | undefined
+  const { row, candidates } = await transaction(
+    db,
+    async (client) => {
+      const prefs = await client.query<PreferencesRow>(
+        'SELECT profile, locale, theme, event_count FROM journal_preferences WHERE user_id = $1',
+        [userId],
+      )
+      const row = prefs.rows[0]
+      if (cursor && cursor.revision !== (row?.event_count ?? 0)) return { row, candidates: [] }
+      const query =
+        'SELECT id, created_at, payload, octet_length(payload) AS bytes FROM learning_event WHERE user_id = $1'
+      const rows = cursor
+        ? await client.query<EventRow>(
+            query + ' AND (created_at, id) > ($2, $3) ORDER BY created_at, id LIMIT $4',
+            [userId, cursor.at, cursor.id, journalPageRows + 1],
+          )
+        : await client.query<EventRow>(query + ' ORDER BY created_at, id LIMIT $2', [
+            userId,
+            journalPageRows + 1,
+          ])
+      return { row, candidates: rows.rows }
+    },
+    true,
+  )
   const revision = row?.event_count ?? 0
   if (cursor && cursor.revision !== revision) return null
 
-  const candidates = rows.results as EventRow[]
   let bytes = 0
   let count = 0
   for (const item of candidates) {
@@ -160,30 +169,39 @@ export async function writeJournal(
   patch: z.infer<typeof patchSchema>,
 ) {
   const events = patch.events ?? []
-  const statements = events.map((event) =>
-    db
-      .prepare(
-        'INSERT INTO learning_event(user_id, id, created_at, payload) VALUES (?, ?, ?, ?) ON CONFLICT(user_id, id) DO NOTHING',
+  if (!events.length && !patch.profile && !patch.locale && !patch.theme) return
+  await transaction(db, async (client) => {
+    // Serialize writes for one learner so overlapping batches take locks in a consistent order.
+    await client.query('SELECT id FROM "user" WHERE id = $1 FOR NO KEY UPDATE', [userId])
+    if (events.length) {
+      await client.query(
+        `INSERT INTO learning_event(user_id, id, created_at, payload)
+         SELECT $1, id, created_at, payload
+         FROM unnest($2::uuid[], $3::bigint[], $4::text[]) AS event(id, created_at, payload)
+         ON CONFLICT (user_id, id) DO NOTHING`,
+        [
+          userId,
+          events.map(({ id }) => id),
+          events.map(({ at }) => at),
+          events.map((event) => JSON.stringify(event)),
+        ],
       )
-      .bind(userId, event.id, event.at, JSON.stringify(event)),
-  )
-  if (patch.profile || patch.locale || patch.theme)
-    statements.push(
-      db
-        .prepare(
-          `
-    INSERT INTO journal_preferences(user_id, profile, locale, theme) VALUES (?, ?, coalesce(?, 'en'), coalesce(?, 'system'))
-    ON CONFLICT(user_id) DO UPDATE SET profile = coalesce(excluded.profile, profile), locale = coalesce(?, locale), theme = coalesce(?, theme)
-  `,
-        )
-        .bind(
+    }
+    if (patch.profile || patch.locale || patch.theme) {
+      await client.query(
+        `INSERT INTO journal_preferences(user_id, profile, locale, theme)
+         VALUES ($1, $2, coalesce($3, 'en'), coalesce($4, 'system'))
+         ON CONFLICT (user_id) DO UPDATE SET
+           profile = coalesce(excluded.profile, journal_preferences.profile),
+           locale = coalesce($3, journal_preferences.locale),
+           theme = coalesce($4, journal_preferences.theme)`,
+        [
           userId,
           patch.profile ? JSON.stringify(patch.profile) : null,
           patch.locale ?? null,
           patch.theme ?? null,
-          patch.locale ?? null,
-          patch.theme ?? null,
-        ),
-    )
-  if (statements.length) await db.batch(statements)
+        ],
+      )
+    }
+  })
 }

@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 import {
   journalEventLimit,
@@ -7,7 +7,7 @@ import {
   journalPageRows,
   type JournalPage,
 } from '../../src/domain/journal-page'
-import { createAccount, openTestDatabase } from './account-fixture'
+import { createAccount, openTestDatabase, test } from './account-fixture'
 
 test('a near-capacity journal uses bounded pages and detects an intervening backdated write', async ({
   playwright,
@@ -15,19 +15,18 @@ test('a near-capacity journal uses bounded pages and detects an intervening back
 }) => {
   const client = await playwright.request.newContext({
     baseURL,
-    extraHTTPHeaders: { Origin: baseURL!, 'CF-Connecting-IP': '192.0.2.70' },
+    extraHTTPHeaders: { Origin: baseURL! },
   })
   try {
     const { headers } = await createAccount(client, 'Large journal fixture')
     const userId = headers['X-Seyluno-Account']
-    const db = openTestDatabase(false)
+    const db = openTestDatabase()
     const at = Date.now() - 100_000
     let storedBytes = 0
     try {
-      const insert = db.prepare(
-        'INSERT INTO learning_event(user_id, id, created_at, payload) VALUES (?, ?, ?, ?)',
-      )
-      db.exec('BEGIN IMMEDIATE')
+      const ids: string[] = []
+      const times: number[] = []
+      const payloads: string[] = []
       for (let i = 0; i < journalEventLimit - 1; i++) {
         const id = randomUUID()
         const atEvent = at + Math.floor(i / 3)
@@ -53,11 +52,29 @@ test('a near-capacity journal uses bounded pages and detects an intervening back
               }
         const serialized = JSON.stringify(payload)
         storedBytes += Buffer.byteLength(serialized)
-        insert.run(userId, id, atEvent, serialized)
+        ids.push(id)
+        times.push(atEvent)
+        payloads.push(serialized)
       }
-      db.exec('COMMIT')
+      await db.query(
+        `INSERT INTO learning_event(user_id, id, created_at, payload)
+         SELECT $1, id, created_at, payload
+         FROM unnest($2::uuid[], $3::bigint[], $4::text[]) AS event(id, created_at, payload)`,
+        [userId, ids, times, payloads],
+      )
+      await db.query('ANALYZE learning_event')
+      const plan = await db.query(
+        `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+         SELECT id, created_at, payload, octet_length(payload)
+         FROM learning_event WHERE user_id = $1 AND (created_at, id) > ($2, $3)
+         ORDER BY created_at, id LIMIT $4`,
+        [userId, times[6000], ids[6000], journalPageRows + 1],
+      )
+      const index = plan.rows[0]['QUERY PLAN'][0].Plan.Plans[0]
+      expect(index['Index Name']).toBe('learning_event_order')
+      expect(index['Actual Rows']).toBe(journalPageRows + 1)
     } finally {
-      db.close()
+      await db.end()
     }
 
     const session = await client.get('/api/session')
@@ -101,6 +118,13 @@ test('a near-capacity journal uses bounded pages and detects an intervening back
     const restarted: JournalPage = await (await client.get('/api/journal', { headers })).json()
     expect(restarted.events[0]).toEqual(backdated)
     expect(restarted.next?.revision).toBe(journalEventLimit)
+    const overLimit = await client.patch('/api/journal', {
+      headers,
+      data: { events: [{ ...backdated, id: randomUUID() }], locale: 'pt-BR' },
+    })
+    expect(overLimit.status()).toBe(409)
+    expect(await overLimit.json()).toEqual({ error: 'journal_full' })
+    expect((await (await client.get('/api/journal', { headers })).json()).preferences.locale).toBe('en')
     expect((await client.get('/api/journal?at=0', { headers })).status()).toBe(400)
     console.log('Large journal fixture', {
       events: journalEventLimit,
