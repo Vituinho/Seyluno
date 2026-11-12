@@ -17,13 +17,8 @@ import {
   type Journal,
 } from './app-state'
 import { lessons } from './domain/course'
-import { deriveProgress, mergeEvents, type LearningEvent } from './domain/learning'
-import { GamePage, GuessWordLobby, gameModes } from './pages/game'
+import { deriveProgress, mergeEvents, practiceModes, type LearningEvent } from './domain/learning'
 import { Landing, Onboarding, Today } from './pages/home'
-import { LessonList, LessonPage } from './pages/learn'
-import { ProgressPage, SettingsPage } from './pages/progress'
-import { BattlesPage } from './pages/battles'
-import { SoundsPage } from './pages/sounds'
 import { LinkButton, PageTitle, Shell } from './ui'
 
 const TutorPage = lazy(() => import('./pages/tutor').then((module) => ({ default: module.TutorPage })))
@@ -34,9 +29,26 @@ const ConversationPage = lazy(() =>
 const GrammarPage = lazy(() =>
   import('./pages/grammar').then((module) => ({ default: module.GrammarPage })),
 )
-
 const AccountPage = lazy(() =>
   import('./pages/account').then((module) => ({ default: module.AccountPage })),
+)
+const LessonList = lazy(() => import('./pages/learn').then((module) => ({ default: module.LessonList })))
+const LessonPage = lazy(() => import('./pages/learn').then((module) => ({ default: module.LessonPage })))
+const ProgressPage = lazy(() =>
+  import('./pages/progress').then((module) => ({ default: module.ProgressPage })),
+)
+const SettingsPage = lazy(() =>
+  import('./pages/progress').then((module) => ({ default: module.SettingsPage })),
+)
+const GuessWordLobby = lazy(() =>
+  import('./pages/game').then((module) => ({ default: module.GuessWordLobby })),
+)
+const GamePage = lazy(() => import('./pages/game').then((module) => ({ default: module.GamePage })))
+const BattlesPage = lazy(() =>
+  import('./pages/battles').then((module) => ({ default: module.BattlesPage })),
+)
+const SoundsPage = lazy(() =>
+  import('./pages/sounds').then((module) => ({ default: module.SoundsPage })),
 )
 
 type User = NonNullable<AppState['account']['user']>
@@ -53,14 +65,18 @@ export function App() {
   const [session, setSession] = useState(anonymous)
   const [loading, setLoading] = useState(true)
   const refresh = useCallback(async () => {
+    setLoading(true)
     try {
       const response = await fetch('/api/session', {
         cache: 'no-store',
-        signal: AbortSignal.timeout(6000),
+        signal: AbortSignal.timeout(10_000),
       })
-      if (!response.ok || !response.headers.get('content-type')?.includes('application/json'))
-        throw new Error('Account service unavailable')
-      setSession((await response.json()) as Session)
+      if (!response.ok) throw new Error('Account service unavailable')
+      setSession(
+        response.headers.get('content-type')?.includes('application/json')
+          ? ((await response.json()) as Session)
+          : anonymous,
+      )
     } catch {
       setSession(anonymous)
     } finally {
@@ -112,10 +128,8 @@ function PracticeApp({
       document.getElementById('main')?.focus({ preventScroll: true })
       lastPath.current = path
     }
-    const heading = document.querySelector('main h1')?.textContent
-    document.title =
-      path === '/' ? 'Seyluno — Learn it. Say it. Live it.' : `${heading ?? 'Practice'} · Seyluno`
-  }, [path, locale])
+    if (path === '/') document.title = 'Seyluno — Learn it. Say it. Live it.'
+  }, [path])
 
   const flush = useCallback(async () => {
     if (syncing.current || !signedIn || !pending.current.length) return
@@ -292,11 +306,12 @@ function Route({ path, t }: { path: string; t: AppState['t'] }) {
   }
   if (section === 'tutor' && id === 'conversation') return <ConversationPage thread={thread} />
   if (section === 'tutor' && id === 'grammar') return <GrammarPage />
+  if (section === 'tutor' && id === 'lesson') return <TutorPage lessonId={thread} />
   if (section === 'learn' && id === 'sounds') return <SoundsPage pairId={thread} />
   if (section === 'tutor' && id) return <TutorPage correctionId={id} />
   const lesson = section === 'learn' && lessons.find((item) => item.id === id)
   if (lesson) return <LessonPage lesson={lesson} />
-  const game = section === 'guessword' && gameModes.find((mode) => mode === id)
+  const game = section === 'guessword' && practiceModes.find((mode) => mode === id)
   if (game) return <GamePage mode={game} />
   return (
     <>

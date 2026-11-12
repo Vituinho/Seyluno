@@ -27,12 +27,19 @@ export const defaultProfile: Profile = {
   showStreak: true,
 }
 
-export type Source = 'classic' | 'typing' | 'context' | 'listening' | 'review' | 'daily'
+export const practiceModes = ['classic', 'typing', 'context', 'listening', 'review', 'daily'] as const
+export type Source = (typeof practiceModes)[number]
 type Evidence = 'correct' | 'assisted' | 'miss'
 type EventMeta = { id: string; at: number }
 export type LearningEvent = EventMeta &
   (
-    | { kind: 'lesson'; lesson: string; skills: string[]; activity?: 'reading' | 'listening' }
+    | {
+        kind: 'lesson'
+        lesson: string
+        skills: string[]
+        activity?: 'reading' | 'listening'
+        support?: 'transcript' | 'audio'
+      }
     | { kind: 'word'; skill: string; source: Source; result: Evidence; points: number }
     | { kind: 'feedback'; feedback: Feedback }
     | { kind: 'retry'; correctionId: string; skill: string; result: 'correct' | 'miss'; answer?: string }
@@ -81,10 +88,10 @@ function applyEvidence(
     return {
       ...next,
       state: 'assisted',
-      due: Math.min(at + DAY, previous.due > at ? previous.due : Infinity),
+      due: previous.attempts === 0 ? Math.max(previous.due, at + 10 * MINUTE) : previous.due,
     }
   }
-  if (previous.lastIndependent !== null && at < previous.due) return next
+  if (previous.attempts > 0 && at < previous.due) return next
 
   const recalls = previous.spacedRecalls + 1
   const interval = [1, 3, 7, 14, 30][Math.min(recalls - 1, 4)]
@@ -106,6 +113,7 @@ export function mergeEvents(...logs: LearningEvent[][]): LearningEvent[] {
 export function deriveProgress(log: LearningEvent[]) {
   const completed = new Set<string>()
   const activities = new Set<string>()
+  const audioOnly = new Set<string>()
   const skills = new Map<string, SkillEvidence>()
   const corrections = new Map<
     string,
@@ -132,16 +140,19 @@ export function deriveProgress(log: LearningEvent[]) {
         const activity = `${event.lesson}:${event.activity ?? 'reading'}`
         if (!activities.has(activity)) xp += 30
         activities.add(activity)
+        if (event.activity === 'listening' && event.support === 'audio') audioOnly.add(event.lesson)
         completed.add(event.lesson)
         event.skills.forEach((skill) => introduce(skill, event.at))
         break
       }
       case 'word':
-        introduce(event.skill, event.at)
-        skills.set(event.skill, applyEvidence(skills.get(event.skill)!, event.result, event.at, false))
         xp += event.points
         rounds += 1
         if (event.result !== 'miss') correct += 1
+        // A typo with the target in view measures copying accuracy.
+        if (event.source === 'typing' && event.result === 'miss') break
+        introduce(event.skill, event.at)
+        skills.set(event.skill, applyEvidence(skills.get(event.skill)!, event.result, event.at, false))
         break
       case 'sound':
         introduce(event.skill, event.at)
@@ -176,7 +187,7 @@ export function deriveProgress(log: LearningEvent[]) {
         break
     }
   }
-  return { completed, activities, skills, corrections, xp, rounds, correct, days }
+  return { completed, activities, audioOnly, skills, corrections, xp, rounds, correct, days }
 }
 
 export type Progress = ReturnType<typeof deriveProgress>

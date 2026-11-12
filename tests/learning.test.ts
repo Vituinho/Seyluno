@@ -15,6 +15,26 @@ const word = (id: string, offset: number, result: 'correct' | 'assisted' | 'miss
 })
 
 describe('learning evidence', () => {
+  it('preserves independent word recall when a copy round contains a typo', () => {
+    const recall = word('a', 0, 'correct')
+    const typo = { ...word('b', DAY + 10, 'miss'), source: 'typing' } as LearningEvent
+    const progress = deriveProgress([recall, typo])
+    expect(progress.rounds).toBe(2)
+    expect(progress.correct).toBe(1)
+    expect(progress.skills.get('v:usual')).toMatchObject({ state: 'recalled', due: start + DAY })
+  })
+  it('keeps a just-revealed word due until an appropriately spaced recall', () => {
+    const first = word('a', 0, 'miss')
+    const immediate = word('b', 1000, 'correct')
+    const later = word('c', 10 * 60_000, 'correct')
+    expect(deriveProgress([first, immediate]).skills.get('v:usual')).toMatchObject({
+      spacedRecalls: 0,
+      due: start + 10 * 60_000,
+    })
+    expect(deriveProgress([first, immediate, later]).skills.get('v:usual')).toMatchObject({
+      spacedRecalls: 1,
+    })
+  })
   it('requires three spaced independent recalls to show retention', () => {
     const first = word('a', 0, 'correct')
     const sameDay = word('b', 1000, 'correct')

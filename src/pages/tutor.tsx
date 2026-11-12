@@ -2,13 +2,15 @@ import { ArrowRight, Check, Flag, MessageCircle, RotateCcw } from 'lucide-react'
 import { useState } from 'react'
 import { useApp } from '../app-state'
 import { dueSkills, makeEvent } from '../domain/learning'
-import { normalizeAnswer } from '../domain/guessword'
 import { soundPairs } from '../domain/course'
+import { lessonPractice } from '../domain/lesson-practice'
 import {
   demoFeedback,
+  demoTransferPrompt,
   feedbackSchema,
   verificationSchema,
   verifyDemoRetry,
+  normalizeRetry,
   type Feedback,
   type Verification,
 } from '../domain/tutor'
@@ -29,7 +31,7 @@ const prompts = [
   },
 ]
 
-export function TutorPage({ correctionId }: { correctionId?: string }) {
+export function TutorPage({ correctionId, lessonId }: { correctionId?: string; lessonId?: string }) {
   const { progress, record, t, account } = useApp()
   const [promptIndex, setPromptIndex] = useState(0)
   const [draft, setDraft] = useState('')
@@ -39,7 +41,7 @@ export function TutorPage({ correctionId }: { correctionId?: string }) {
   const [error, setError] = useState(false)
   const [useDemo, setUseDemo] = useState(!account.ai)
   const correction = active ? progress.corrections.get(active) : null
-  const prompt = prompts[promptIndex]
+  const prompt = (lessonId && lessonPractice[lessonId]?.prompt) || prompts[promptIndex]
   const submit = async () => {
     setBusy(true)
     setError(false)
@@ -115,14 +117,16 @@ export function TutorPage({ correctionId }: { correctionId?: string }) {
               <p className="kicker">{t('Writing prompt', 'Proposta de escrita')}</p>
               <p>{t(prompt.en, prompt.pt)}</p>
             </div>
-            <button
-              type="button"
-              className="icon-button"
-              onClick={() => setPromptIndex((promptIndex + 1) % prompts.length)}
-              aria-label={t('Change writing prompt', 'Mudar proposta de escrita')}
-            >
-              <RotateCcw />
-            </button>
+            {!lessonId && (
+              <button
+                type="button"
+                className="icon-button"
+                onClick={() => setPromptIndex((promptIndex + 1) % prompts.length)}
+                aria-label={t('Change writing prompt', 'Mudar proposta de escrita')}
+              >
+                <RotateCcw />
+              </button>
+            )}
           </div>
           <label>
             {t('Your first sentence', 'Sua primeira frase')}
@@ -233,18 +237,18 @@ function Correction({
   const [verification, setVerification] = useState<Verification | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(false)
+  const previous = journal.events.filter(
+    (event) => event.kind === 'retry' && event.skill === feedback.skill && event.result === 'correct',
+  )
+  const practice = feedback.source === 'demo' ? demoTransferPrompt(previous.length) : feedback.practice
   const verify = async () => {
     setBusy(true)
     setError(false)
     try {
       if (!feedback.skill) return
-      const candidate = normalizeAnswer(retry, 'en').replace(/[.!?]+$/u, '')
-      const reused = journal.events.some(
-        (event) =>
-          event.kind === 'retry' &&
-          event.skill === feedback.skill &&
-          event.result === 'correct' &&
-          normalizeAnswer(event.answer ?? '', 'en').replace(/[.!?]+$/u, '') === candidate,
+      const candidate = normalizeRetry(retry)
+      const reused = previous.some(
+        (event) => event.kind === 'retry' && normalizeRetry(event.answer ?? '') === candidate,
       )
       if (reused) {
         setVerification({
@@ -318,7 +322,7 @@ function Correction({
         )}
       </dl>
       <p lang="en">{feedback.explanation}</p>
-      {feedback.skill && feedback.practice && (
+      {feedback.skill && practice && (
         <form
           className="retry form-stack"
           onSubmit={(event) => {
@@ -327,7 +331,15 @@ function Correction({
           }}
         >
           <h3>{t('Use it in a new sentence', 'Use a estrutura em uma nova frase')}</h3>
-          <p lang="en">{feedback.practice}</p>
+          <p lang="en">{practice}</p>
+          {feedback.source === 'ai' && !feedback.assessment && (
+            <p className="feedback" role="status">
+              {t(
+                'Request new feedback on this sentence to enable retries.',
+                'Solicite um novo feedback sobre esta frase para liberar as tentativas.',
+              )}
+            </p>
+          )}
           <label>
             {t('Your new sentence', 'Sua nova frase')}
             <textarea
@@ -365,7 +377,11 @@ function Correction({
           ) : (
             <button
               className="button button-primary"
-              disabled={busy || !retry.trim() || (feedback.source === 'ai' && !account.ai)}
+              disabled={
+                busy ||
+                !retry.trim() ||
+                (feedback.source === 'ai' && (!account.ai || !feedback.assessment))
+              }
             >
               {busy ? t('Checking…', 'Analisando…') : t('Verify retry', 'Verificar nova tentativa')}
               <ArrowRight />
@@ -394,9 +410,18 @@ function Correction({
 }
 
 export function ReviewPage() {
-  const { progress, t } = useApp()
+  const { progress, journal, t } = useApp()
   const due = dueSkills(progress)
   const vocabulary = due.filter((id) => id.startsWith('v:')).length
+  const now = Date.now()
+  const next = [...progress.skills].reduce(
+    (soonest, [id, evidence]) =>
+      id.startsWith('v:') && evidence.due > now ? Math.min(soonest, evidence.due) : soonest,
+    Infinity,
+  )
+  const upcoming = Number.isFinite(next)
+    ? new Intl.DateTimeFormat(journal.locale, { dateStyle: 'medium', timeStyle: 'short' }).format(next)
+    : null
   const grammar = [...progress.corrections]
     .reverse()
     .filter(([, item]) => !!item.feedback.skill && due.includes(item.feedback.skill))
@@ -419,7 +444,15 @@ export function ReviewPage() {
         <p>
           {vocabulary
             ? t(`${vocabulary} words ready for recall.`, `${vocabulary} palavras para recordar.`)
-            : t('Your vocabulary queue is clear.', 'Sua fila de vocabulário está em dia.')}
+            : upcoming
+              ? t(
+                  `Next vocabulary review ${upcoming}.`,
+                  `Próxima revisão de vocabulário em ${upcoming}.`,
+                )
+              : t(
+                  'Finish a lesson or play GuessWord to start a vocabulary review queue.',
+                  'Conclua uma lição ou jogue GuessWord para iniciar sua fila de vocabulário.',
+                )}
         </p>
         <LinkButton to={vocabulary ? '/guessword/review' : '/learn'}>
           {vocabulary ? t('Start review', 'Iniciar revisão') : t('Browse lessons', 'Ver lições')}

@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { completeLesson } from '../complete-lesson'
 
 test('guest completes a lesson, retrieves a word, and resumes progress', async ({ page }) => {
   await page.goto('/')
@@ -6,9 +7,7 @@ test('guest completes a lesson, retrieves a word, and resumes progress', async (
   await page.getByRole('link', { name: 'Start learning' }).click()
   await page.getByRole('button', { name: 'Start my practice' }).click()
   await page.getByRole('link', { name: 'Start lesson' }).click()
-  await page.getByText('She wants to drink her coffee in the café.').click()
-  await page.getByRole('button', { name: 'Check answer' }).click()
-  await page.getByRole('button', { name: 'Finish lesson' }).click()
+  await completeLesson(page, 'corner-cafe')
   await page.getByRole('link', { name: 'Review vocabulary' }).click()
   await page.getByRole('link', { name: 'Start review' }).click()
   await page.getByRole('button', { name: 'Start review' }).click()

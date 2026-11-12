@@ -764,7 +764,7 @@ legend {
   margin-bottom: 16px;
 }
 .reading > .cafe-figure img {
-  aspect-ratio: 2.6;
+  aspect-ratio: 3.5;
   object-fit: cover;
   object-position: center 57%;
 }
@@ -795,9 +795,9 @@ legend {
   margin-block-end: 16px;
 }
 .reading-passage p {
-  font-family: var(--display);
-  font-size: 1.65rem;
-  line-height: 1.37;
+  max-width: 65ch;
+  font-size: clamp(1.07rem, 2vw, 1.18rem);
+  line-height: 1.75;
 }
 .reading-passage p + p {
   margin-top: 16px;
@@ -919,6 +919,19 @@ summary {
 .round-prompt {
   font: 400 clamp(1.9rem, 4vw, 3rem)/1.1 var(--display);
 }
+.playing-game .page-title {
+  gap: 4px;
+  margin-block-end: 16px;
+}
+.playing-game .page-title h1 {
+  font-size: clamp(2.15rem, 4vw, 3rem);
+}
+.playing-game .page-title .lede {
+  display: none;
+}
+.key-hint {
+  font-size: 0.85rem;
+}
 .timer {
   font-weight: 640;
   font-variant-numeric: tabular-nums;
@@ -952,11 +965,17 @@ summary {
   border: 1px solid var(--border);
   box-shadow: 0 2px 0 var(--border);
 }
-.tile:hover:not(:disabled) {
+.tile:hover:not([aria-disabled='true']) {
   border-color: var(--accent);
 }
-.tile:disabled {
+.tile[aria-disabled='true'] {
   box-shadow: none;
+  opacity: 0.42;
+  cursor: default;
+}
+.tile:active:not([aria-disabled='true']) {
+  box-shadow: none;
+  transform: translateY(1px);
 }
 .prompt-strip {
   display: flex;
@@ -1080,6 +1099,9 @@ summary {
   }
 }
 @media (max-width: 740px) {
+  html {
+    scroll-padding-block-end: calc(76px + env(safe-area-inset-bottom));
+  }
   .site-header-inner,
   .site-main,
   .site-footer {
@@ -1199,13 +1221,20 @@ summary {
     width: 34px;
     font-size: 1.5rem;
   }
+  .tile,
+  .slot {
+    width: 38px;
+    height: 44px;
+  }
+}
+@media (max-width: 520px) {
+  .field-grid {
+    grid-template-columns: 1fr;
+  }
 }
 @media (max-width: 390px) {
   .header-actions {
     gap: 4px;
-  }
-  .field-grid {
-    grid-template-columns: 1fr;
   }
   .feature {
     gap: 10px;
@@ -1225,5 +1254,8 @@ summary {
     transition: none !important;
     animation: none !important;
     scroll-behavior: auto !important;
+  }
+  .tile:active {
+    transform: none;
   }
 }

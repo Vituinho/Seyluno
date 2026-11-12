@@ -1,6 +1,7 @@
 import { devices, expect, test } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 import { accountLink, createAccount, samplePassword, testEmail } from './account-fixture'
+import { completeLesson } from '../complete-lesson'
 
 const a1BattleAnswers: Record<string, string> = {
   'You eat soup with this.': 'spoon',
@@ -33,9 +34,7 @@ test('browser account onboarding, sign-out, login, and progress recovery', async
   const synced = page.waitForResponse(
     (response) => response.url().endsWith('/api/journal') && response.ok(),
   )
-  await page.getByText('She wants to drink her coffee in the café.').click()
-  await page.getByRole('button', { name: 'Check answer' }).click()
-  await page.getByRole('button', { name: 'Finish lesson' }).click()
+  await completeLesson(page, 'corner-cafe')
   await synced
   await page.getByRole('link', { name: 'Profile and settings' }).click()
   await page.getByRole('button', { name: 'Sign out' }).click()

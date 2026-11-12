@@ -142,6 +142,9 @@ export function PageTitle({
   title: string
   description?: string
 }) {
+  useEffect(() => {
+    document.title = `${title} · Seyluno`
+  }, [title])
   return (
     <header className="page-title">
       {label && <p className="kicker">{label}</p>}
@@ -177,7 +180,15 @@ export function Back({ to, children }: { to: string; children: ReactNode }) {
   )
 }
 
-export function AudioButton({ text, label }: { text: string; label?: string }) {
+export function AudioButton({
+  text,
+  label,
+  onPlayback,
+}: {
+  text: string
+  label?: string
+  onPlayback?: () => void
+}) {
   const { t } = useApp()
   const [speaking, setSpeaking] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -201,12 +212,18 @@ export function AudioButton({ text, label }: { text: string; label?: string }) {
     const english = speechSynthesis.getVoices().filter((voice) => voice.lang.startsWith('en'))
     utterance.voice = english.find((voice) => voice.lang === 'en-GB') ?? english[0] ?? null
     utterance.onend = () => setSpeaking(false)
+    if (onPlayback) utterance.onstart = onPlayback
     utterance.onerror = (event) => {
       setSpeaking(false)
       setFailed(event.error !== 'canceled' && event.error !== 'interrupted')
     }
     setSpeaking(true)
-    speechSynthesis.speak(utterance)
+    try {
+      speechSynthesis.speak(utterance)
+    } catch {
+      setSpeaking(false)
+      setFailed(true)
+    }
   }
   if (!supported)
     return (

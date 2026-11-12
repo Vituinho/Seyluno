@@ -43,6 +43,21 @@ export function buildTiles(
   return shuffle([...required, ...distractors], random)
 }
 
+export function practiceOrder<T extends { id: string }>(
+  pool: readonly T[],
+  recent: readonly string[],
+  due: ReadonlySet<string>,
+  limit: number,
+): T[] {
+  const lastPlayed = new Map(recent.map((id, index) => [id, index]))
+  return shuffle(pool)
+    .sort((a, b) => {
+      const priority = Number(due.has(b.id)) - Number(due.has(a.id))
+      return priority || (lastPlayed.get(a.id) ?? -1) - (lastPlayed.get(b.id) ?? -1)
+    })
+    .slice(0, limit)
+}
+
 const base = { A1: 24, A2: 32, B1: 44, B2: 54, C1: 64 }
 export function gameScore(
   level: Level,

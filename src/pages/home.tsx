@@ -249,24 +249,18 @@ export function Onboarding() {
           finish()
         }}
       >
+        <label>
+          {t('Language you know best', 'Idioma que você mais domina')}
+          <select
+            value={profile.primary}
+            onChange={(event) => update('primary', event.target.value as Profile['primary'])}
+          >
+            <option value="pt-BR">Português (Brasil)</option>
+            <option value="en">English</option>
+            <option value="other">{t('Another language', 'Outro idioma')}</option>
+          </select>
+        </label>
         <div className="field-grid">
-          <label>
-            {t('Language to study', 'Idioma para estudar')}
-            <select value="en" onChange={() => undefined}>
-              <option value="en">{t('English', 'Inglês')}</option>
-            </select>
-          </label>
-          <label>
-            {t('Language you know best', 'Idioma que você mais domina')}
-            <select
-              value={profile.primary}
-              onChange={(event) => update('primary', event.target.value as Profile['primary'])}
-            >
-              <option value="pt-BR">Português (Brasil)</option>
-              <option value="en">English</option>
-              <option value="other">{t('Another language', 'Outro idioma')}</option>
-            </select>
-          </label>
           <label>
             {t('My goal', 'Meu objetivo')}
             <select

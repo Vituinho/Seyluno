@@ -36,6 +36,7 @@ const eventSchema = z.discriminatedUnion('kind', [
     lesson: z.string().refine((id) => lessons.some((lesson) => lesson.id === id)),
     skills: z.array(wordSkill).max(10),
     activity: z.enum(['reading', 'listening']).optional(),
+    support: z.enum(['audio', 'transcript']).optional(),
   }),
   z.object({
     ...meta,

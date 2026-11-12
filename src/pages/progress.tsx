@@ -1,15 +1,25 @@
 import { ArrowRight, BookOpen, Download, Layers3, LogOut, MessageCircle, Trash2 } from 'lucide-react'
 import { useState } from 'react'
-import { useApp, type Theme } from '../app-state'
+import { useApp, type Theme, type Translate } from '../app-state'
 import { wordById } from '../domain/course'
-import { dueSkills, streak } from '../domain/learning'
+import { dueSkills, streak, type LearningEvent } from '../domain/learning'
 import { LinkButton, PageTitle } from '../ui'
+
+function wordOutcome(event: Extract<LearningEvent, { kind: 'word' }>, t: Translate) {
+  if (event.source === 'typing')
+    return event.result === 'miss' ? t('Typing error', 'Erro de digitação') : t('Copied', 'Digitada')
+  if (event.result === 'miss') return t('To review', 'Para revisar')
+  if (event.result === 'assisted') return t('With a hint', 'Com pista')
+  return t('Recalled', 'Recordada')
+}
 
 export function ProgressPage() {
   const { progress, journal, t } = useApp()
   const retained = [...progress.skills.values()].filter((skill) => skill.state === 'retained').length
   const due = dueSkills(progress).length
   const verified = [...progress.corrections.values()].filter((item) => item.verified).length
+  const reading = [...progress.activities].filter((activity) => activity.endsWith(':reading')).length
+  const listening = progress.activities.size - reading
   const latest = journal.events
     .filter((event) => event.kind === 'word')
     .slice(-12)
@@ -52,6 +62,14 @@ export function ProgressPage() {
                 `${progress.completed.size} ${progress.completed.size === 1 ? 'lição' : 'lições'}`,
               )}
             </p>
+            {progress.activities.size > 0 && (
+              <p>
+                {t(
+                  `${reading} reading · ${listening} listening · ${progress.audioOnly.size} audio without transcript`,
+                  `${reading} leitura · ${listening} escuta · ${progress.audioOnly.size} áudio sem transcrição`,
+                )}
+              </p>
+            )}
           </div>
           <ArrowRight className="feature-arrow" />
         </a>
@@ -81,6 +99,15 @@ export function ProgressPage() {
           <ArrowRight className="feature-arrow" />
         </a>
       </div>
+      <details className="progress-streak">
+        <summary>{t('How retention is counted', 'Como a retenção é medida')}</summary>
+        <p>
+          {t(
+            'A skill counts as retained after three independent successes across scheduled reviews. A lapse schedules it for practice again.',
+            'Uma habilidade conta como retida após três acertos independentes em revisões programadas. Um erro volta a colocá-la na fila de prática.',
+          )}
+        </p>
+      </details>
       {journal.profile?.showStreak !== false && (
         <p className="progress-streak">
           {t(
@@ -105,13 +132,7 @@ export function ProgressPage() {
             {latest.map((event) => (
               <li key={event.id}>
                 <strong lang="en">{wordById.get(event.skill.slice(2))?.text ?? event.skill}</strong>
-                <span>
-                  {event.result === 'miss'
-                    ? t('To review', 'Para revisar')
-                    : event.result === 'assisted'
-                      ? t('With a hint', 'Com pista')
-                      : t('Recalled', 'Recordada')}
-                </span>
+                <span>{wordOutcome(event, t)}</span>
                 <span>{event.points} XP</span>
               </li>
             ))}

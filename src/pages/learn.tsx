@@ -1,8 +1,9 @@
 import { ArrowRight, BookOpen, Check, Headphones } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useApp } from '../app-state'
 import { lessons, levels, wordById, type Lesson, type Level } from '../domain/course'
-import { makeEvent } from '../domain/learning'
+import { dueSkills, makeEvent } from '../domain/learning'
+import { lessonPractice } from '../domain/lesson-practice'
 import { AudioButton, Back, CafeFigure, LinkButton, PageTitle } from '../ui'
 
 export function LessonList() {
@@ -53,18 +54,38 @@ export function LessonList() {
 }
 
 export function LessonPage({ lesson }: { lesson: Lesson }) {
-  const { record, t } = useApp()
+  const { progress, record, t } = useApp()
   const [activity, setActivity] = useState<'reading' | 'listening'>('reading')
+  const [transcript, setTranscript] = useState(false)
+  const [playedAudio, setPlayedAudio] = useState(false)
+  const [step, setStep] = useState(0)
   const [answer, setAnswer] = useState<number | null>(null)
   const [checked, setChecked] = useState(false)
   const [finished, setFinished] = useState(false)
-  const correct = checked && answer === lesson.answer
+  const checkHeading = useRef<HTMLLegendElement>(null)
+  const resultHeading = useRef<HTMLHeadingElement>(null)
+  const practice = lessonPractice[lesson.id]
+  const check = step === 0 ? lesson : practice
+  const correct = checked && answer === check.answer
+  const readyForCheck = activity === 'reading' || playedAudio || transcript
+  const vocabularyDue = dueSkills(progress).filter((skill) =>
+    lesson.vocabulary.some((id) => skill === `v:${id}`),
+  ).length
+  useEffect(() => {
+    if (step) checkHeading.current?.focus()
+  }, [step])
+  useEffect(() => {
+    if (finished) resultHeading.current?.focus()
+  }, [finished])
   const finish = () => {
     record(
       makeEvent({
         kind: 'lesson',
         lesson: lesson.id,
         activity,
+        ...(activity === 'listening'
+          ? { support: transcript ? ('transcript' as const) : ('audio' as const) }
+          : {}),
         skills: lesson.vocabulary.map((id) => `v:${id}`),
       }),
     )
@@ -80,21 +101,36 @@ export function LessonPage({ lesson }: { lesson: Lesson }) {
       />
       {lesson.id === 'corner-cafe' && <CafeFigure />}
       {finished ? (
-        <section className="paper result-panel" role="status">
+        <section className="paper result-panel">
           <span className="feature-icon">
             <Check />
           </span>
-          <h2>{t('Lesson complete', 'Lição concluída')}</h2>
+          <h2 tabIndex={-1} ref={resultHeading}>
+            {t('Lesson complete', 'Lição concluída')}
+          </h2>
           <p>
-            {t(
-              'The words from this lesson are in your review queue.',
-              'As palavras desta lição estão na sua fila de revisão.',
-            )}
+            {vocabularyDue
+              ? t(
+                  'New words from this lesson are ready to review.',
+                  'Palavras novas desta lição estão prontas para revisão.',
+                )
+              : t(
+                  'Your vocabulary from this lesson is up to date.',
+                  'A revisão de vocabulário desta lição está em dia.',
+                )}
           </p>
+          <p className="kicker">{t('Make it your own', 'Use suas próprias palavras')}</p>
+          <p>{t(practice.prompt.en, practice.prompt.pt)}</p>
+          <details>
+            <summary>{t('See an example', 'Ver um exemplo')}</summary>
+            <p lang="en">{practice.model}</p>
+          </details>
           <div className="actions">
-            <LinkButton to="/review">{t('Review vocabulary', 'Revisar vocabulário')}</LinkButton>
-            <LinkButton to="/today" secondary>
-              {t('Back to today', 'Voltar para hoje')}
+            <LinkButton to={`/tutor/lesson/${lesson.id}`}>
+              {t('Write my own answer', 'Escrever minha resposta')}
+            </LinkButton>
+            <LinkButton to="/review" secondary>
+              {t('Review vocabulary', 'Revisar vocabulário')}
             </LinkButton>
           </div>
         </section>
@@ -113,6 +149,9 @@ export function LessonPage({ lesson }: { lesson: Lesson }) {
                 onClick={() => {
                   if (mode !== activity) {
                     setActivity(mode)
+                    setPlayedAudio(false)
+                    setTranscript(false)
+                    setStep(0)
                     setAnswer(null)
                     setChecked(false)
                   }
@@ -132,8 +171,13 @@ export function LessonPage({ lesson }: { lesson: Lesson }) {
               </div>
             ) : (
               <>
-                <AudioButton text={lesson.passage.join(' ')} />
-                <details className="transcript">
+                <AudioButton text={lesson.passage.join(' ')} onPlayback={() => setPlayedAudio(true)} />
+                <details
+                  className="transcript"
+                  onToggle={(event) => {
+                    if (event.currentTarget.open) setTranscript(true)
+                  }}
+                >
                   <summary>{t('Read transcript', 'Ler transcrição')}</summary>
                   <div lang="en">
                     {lesson.passage.map((paragraph) => (
@@ -158,52 +202,80 @@ export function LessonPage({ lesson }: { lesson: Lesson }) {
               </dl>
             </details>
           </article>
-          <form
-            className="paper form-stack"
-            onSubmit={(event) => {
-              event.preventDefault()
-              if (answer !== null) setChecked(true)
-            }}
-          >
-            <fieldset>
-              <legend lang="en" className="question">
-                {lesson.question}
-              </legend>
-              {lesson.options.map((option, i) => (
-                <label className="radio-row" key={option} lang="en">
-                  <input
-                    type="radio"
-                    name="lesson-answer"
-                    checked={answer === i}
-                    onChange={() => {
-                      setAnswer(i)
-                      setChecked(false)
-                    }}
-                  />
-                  {option}
-                </label>
-              ))}
-            </fieldset>
-            {checked && (
-              <p role="status" className={`feedback ${correct ? 'success' : ''}`}>
-                {correct
-                  ? t('That’s right.', 'Isso mesmo.')
-                  : t('Try another answer.', 'Tente outra resposta.')}{' '}
-                {correct && <span lang="en">{lesson.explanation}</span>}
-              </p>
-            )}
-            {correct ? (
-              <button className="button button-primary" type="button" onClick={finish}>
-                {t('Finish lesson', 'Concluir lição')}
-                <ArrowRight />
-              </button>
-            ) : (
-              <button className="button button-primary" disabled={answer === null}>
-                {t('Check answer', 'Conferir resposta')}
-                <ArrowRight />
-              </button>
-            )}
-          </form>
+          {!readyForCheck ? (
+            <p className="muted">
+              {t(
+                'Play the audio or open the transcript to begin the checks.',
+                'Ouça o áudio ou abra a transcrição para começar as perguntas.',
+              )}
+            </p>
+          ) : (
+            <form
+              className="paper form-stack"
+              onSubmit={(event) => {
+                event.preventDefault()
+                if (answer !== null) setChecked(true)
+              }}
+            >
+              <fieldset>
+                <legend lang="en" className="question" tabIndex={-1} ref={checkHeading}>
+                  <span lang={t('en', 'pt-BR')} className="kicker">
+                    {step === 0
+                      ? t('1 of 2 · Understand', '1 de 2 · Compreenda')
+                      : t('2 of 2 · Use it', '2 de 2 · Use a expressão')}
+                  </span>
+                  {check.question}
+                </legend>
+                {check.options.map((option, i) => (
+                  <label className="radio-row" key={option} lang="en">
+                    <input
+                      type="radio"
+                      name="lesson-answer"
+                      checked={answer === i}
+                      onChange={() => {
+                        setAnswer(i)
+                        setChecked(false)
+                      }}
+                    />
+                    {option}
+                  </label>
+                ))}
+              </fieldset>
+              {checked && (
+                <p role="status" className={`feedback ${correct ? 'success' : ''}`}>
+                  {correct
+                    ? t('That’s right.', 'Isso mesmo.')
+                    : t('Try another answer.', 'Tente outra resposta.')}{' '}
+                  {correct && <span lang="en">{check.explanation}</span>}
+                </p>
+              )}
+              {correct ? (
+                <button
+                  className="button button-primary"
+                  type="button"
+                  onClick={() => {
+                    if (step === 1) {
+                      finish()
+                      return
+                    }
+                    setStep(1)
+                    setAnswer(null)
+                    setChecked(false)
+                  }}
+                >
+                  {step === 1
+                    ? t('Finish lesson', 'Concluir lição')
+                    : t('Next check', 'Próxima pergunta')}
+                  <ArrowRight />
+                </button>
+              ) : (
+                <button className="button button-primary" disabled={answer === null}>
+                  {t('Check answer', 'Conferir resposta')}
+                  <ArrowRight />
+                </button>
+              )}
+            </form>
+          )}
         </>
       )}
     </div>

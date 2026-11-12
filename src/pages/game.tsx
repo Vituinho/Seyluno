@@ -11,10 +11,17 @@ import {
   Swords,
   TextCursorInput,
 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { useApp } from '../app-state'
 import { levels, wordById, words, type Level, type Word } from '../domain/course'
-import { answerMatches, buildTiles, gameScore, graphemes, shuffle, typingWpm } from '../domain/guessword'
+import {
+  answerMatches,
+  buildTiles,
+  gameScore,
+  graphemes,
+  practiceOrder,
+  typingWpm,
+} from '../domain/guessword'
 import { defaultProfile, dueSkills, localDateKey, makeEvent, type Source } from '../domain/learning'
 import { AudioButton, Back, LinkButton, PageTitle } from '../ui'
 
@@ -68,11 +75,13 @@ const modes = [
     icon: Clock3,
   },
 ] as const
-export const gameModes = modes.map((mode) => mode.id)
 const alphabet = 'abcdefghijklmnopqrstuvwxyz'.split('')
 
 export function GuessWordLobby() {
   const { progress, t } = useApp()
+  useEffect(() => {
+    document.title = 'GuessWord · Seyluno'
+  }, [])
   return (
     <>
       <section className="game-banner">
@@ -139,29 +148,49 @@ export function GamePage({ mode }: { mode: Source }) {
   const [timer, setTimer] = useState(false)
   const [clues, setClues] = useState(true)
   const [session, setSession] = useState<Word[] | null>(null)
-  const reviewWords = dueSkills(progress)
+  const due = dueSkills(progress)
+  const reviewWords = due
     .filter((skill) => skill.startsWith('v:'))
     .flatMap((skill) => {
       const word = wordById.get(skill.slice(2))
       return word ? [word] : []
     })
+  const pool = words.filter((word) => word.level === level)
+  const date = localDateKey(Date.now())
+  const dayNumber = Math.floor(Date.parse(date) / 86_400_000)
+  const dailyWord = pool[dayNumber % pool.length]
+  const completedDaily =
+    mode === 'daily' &&
+    journal.events.some(
+      (event) =>
+        event.kind === 'word' &&
+        event.source === 'daily' &&
+        event.skill === `v:${dailyWord.id}` &&
+        event.result !== 'miss' &&
+        localDateKey(event.at) === date,
+    )
   const start = () => {
     if (mode === 'review') {
       setSession(reviewWords.slice(0, 10))
       return
     }
-    const pool = words.filter((word) => word.level === level)
     if (mode === 'daily') {
-      const date = localDateKey(Date.now())
-      const dayNumber = Math.floor(Date.parse(date) / 86_400_000)
-      setSession([pool[dayNumber % pool.length]])
+      if (!completedDaily) setSession([dailyWord])
       return
     }
-    setSession(shuffle(pool).slice(0, mode === 'typing' ? 6 : 5))
+    const recent = journal.events.flatMap((event) =>
+      event.kind === 'word' ? [event.skill.slice(2)] : [],
+    )
+    const targets = new Set(
+      mode === 'typing'
+        ? []
+        : due.filter((skill) => skill.startsWith('v:')).map((skill) => skill.slice(2)),
+    )
+    setSession(practiceOrder(pool, recent, targets, mode === 'typing' ? 6 : 5))
   }
   const details = modes.find((item) => item.id === mode)!
   return (
-    <div className="narrow">
+    <div className={`narrow ${session ? 'playing-game' : ''}`}>
       <Back to="/guessword">{t('All games', 'Todos os jogos')}</Back>
       <PageTitle title={t(details.en, details.pt)} description={t(details.body, details.bodyPt)} />
       {session ? (
@@ -221,7 +250,14 @@ export function GamePage({ mode }: { mode: Source }) {
               {t('Uses your device’s text-to-speech voice.', 'Usa a voz de leitura do seu dispositivo.')}
             </p>
           )}
-          {mode === 'review' && !reviewWords.length ? (
+          {completedDaily ? (
+            <p className="feedback success" role="status">
+              {t(
+                'You solved today’s word at this level.',
+                'Você acertou a palavra de hoje neste nível.',
+              )}
+            </p>
+          ) : mode === 'review' && !reviewWords.length ? (
             <LinkButton to="/learn">{t('Browse lessons', 'Ver lições')}</LinkButton>
           ) : (
             <button className="button button-primary" onClick={start}>
@@ -242,6 +278,7 @@ interface RoundResult {
   points: number
   elapsed: number
   chars: number
+  outcome: 'answer' | 'skip' | 'timeout'
 }
 
 function GameSession({
@@ -299,7 +336,7 @@ function GameSession({
   const word = rounds[index]
   return (
     <>
-      <div className="round-bar">
+      <div className="round-bar" aria-label={t('Round progress', 'Progresso da rodada')}>
         <span>
           {t('Word', 'Palavra')} {index + 1} / {rounds.length}
         </span>
@@ -359,30 +396,43 @@ function WordRound({
   const [selected, setSelected] = useState<number[]>([])
   const [typed, setTyped] = useState('')
   const [hinted, setHinted] = useState(false)
+  const [playedAudio, setPlayedAudio] = useState(false)
   const [result, setResult] = useState<RoundResult | null>(null)
   const [remaining, setRemaining] = useState(30)
   const startedAt = useRef(Date.now())
   const submitted = useRef(false)
   const nextButton = useRef<HTMLButtonElement>(null)
+  const roundForm = useRef<HTMLFormElement>(null)
   const input = useRef<HTMLInputElement>(null)
   const composing = useRef(false)
   const classic = mode === 'classic' || mode === 'daily'
   const length = graphemes(word.text, 'en').length
   const answer = classic ? selected.map((index) => tiles[index]).join('') : typed
-  const complete = (timeout = false) => {
+  const ready = classic
+    ? selected.length === length
+    : !!answer.trim() && (mode !== 'listening' || playedAudio || hinted)
+  const complete = (outcome: RoundResult['outcome'] = 'answer') => {
     if (submitted.current) return
     submitted.current = true
     const elapsed = Date.now() - startedAt.current
-    const correct = !timeout && answerMatches(answer, word.text, 'en')
+    const correct = outcome === 'answer' && answerMatches(answer, word.text, 'en')
     const round = {
       correct,
       elapsed,
+      outcome,
       chars: correct ? length : 0,
-      points: gameScore(word.level, correct, hinted, elapsed / 1000, combo),
+      points: gameScore(
+        word.level,
+        correct,
+        hinted,
+        timer || mode === 'typing' ? elapsed / 1000 : Infinity,
+        combo,
+      ),
     }
     setResult(round)
     onComplete(round, hinted)
   }
+  const onTimeout = useEffectEvent(() => complete('timeout'))
   useEffect(() => {
     if (!timer || result) return
     const tick = () =>
@@ -391,20 +441,23 @@ function WordRound({
     return () => window.clearInterval(interval)
   }, [timer, result])
   useEffect(() => {
-    if (timer && remaining === 0 && !result) complete(true)
-  })
+    if (timer && remaining === 0 && !result) onTimeout()
+  }, [timer, remaining, result])
   useEffect(() => {
     if (result) nextButton.current?.focus()
-    else input.current?.focus()
+    else (input.current ?? roundForm.current)?.focus({ preventScroll: true })
   }, [result])
 
   return (
     <form
       className="paper game-round form-stack"
+      ref={roundForm}
+      tabIndex={-1}
+      aria-label={t('Current word', 'Palavra atual')}
       onSubmit={(event) => {
         event.preventDefault()
-        if (answer.trim() && !composing.current)
-          complete(timer && Date.now() - startedAt.current >= 30_000)
+        if (ready && !composing.current)
+          complete(timer && Date.now() - startedAt.current >= 30_000 ? 'timeout' : 'answer')
       }}
       onKeyDown={(event) => {
         if (
@@ -416,6 +469,16 @@ function WordRound({
           event.metaKey
         )
           return
+        if (
+          event.key === 'Enter' &&
+          ready &&
+          (event.target === event.currentTarget ||
+            (event.target as HTMLElement).classList.contains('tile'))
+        ) {
+          event.preventDefault()
+          complete(timer && Date.now() - startedAt.current >= 30_000 ? 'timeout' : 'answer')
+          return
+        }
         if (event.key === 'Backspace') {
           event.preventDefault()
           setSelected(selected.slice(0, -1))
@@ -436,7 +499,24 @@ function WordRound({
         </p>
       )}
       {mode === 'listening' ? (
-        <AudioButton text={word.text} label={t('Play word', 'Ouvir palavra')} />
+        <>
+          <AudioButton
+            text={word.text}
+            label={t('Play word', 'Ouvir palavra')}
+            onPlayback={() => setPlayedAudio(true)}
+          />
+          {hinted ? (
+            <p className="round-prompt" lang="en">
+              {word.definition}
+            </p>
+          ) : (
+            !result && (
+              <button type="button" className="text-link" onClick={() => setHinted(true)}>
+                {t('Use a text clue', 'Usar uma pista escrita')}
+              </button>
+            )
+          )}
+        </>
       ) : (
         <>
           <p className="round-prompt" lang="en">
@@ -447,66 +527,94 @@ function WordRound({
               {word.example}
             </p>
           )}
+          {mode === 'context' &&
+            (hinted ? (
+              <p className="example" lang="en">
+                {word.definition}
+              </p>
+            ) : (
+              !result && (
+                <button className="text-link" type="button" onClick={() => setHinted(true)}>
+                  {t('Use a definition clue', 'Usar a definição como pista')}
+                </button>
+              )
+            ))}
         </>
       )}
       {classic ? (
         <>
-          <div className="answer-slots" aria-label={t('Selected letters', 'Letras selecionadas')}>
+          <div className="answer-slots" aria-hidden="true">
             {Array.from({ length }, (_, i) => (
               <span className="slot" key={i}>
                 {selected[i] === undefined ? '' : tiles[selected[i]]}
               </span>
             ))}
           </div>
-          <div className="tile-bank" aria-label={t('Letter tiles', 'Peças de letras')}>
+          <span className="sr-only" aria-live="polite">
+            {t('Selected letters', 'Letras selecionadas')}{' '}
+            {selected.map((index) => tiles[index]).join(' ')}
+          </span>
+          <div className="tile-bank" role="group" aria-label={t('Letter tiles', 'Peças de letras')}>
             {tiles.map((tile, i) => (
               <button
                 key={i}
                 type="button"
                 className="tile"
                 aria-label={tile}
-                disabled={selected.includes(i) || selected.length === length || !!result}
-                onClick={() => setSelected([...selected, i])}
+                aria-disabled={selected.includes(i) || selected.length === length || !!result}
+                tabIndex={result ? -1 : undefined}
+                onClick={() => {
+                  if (!selected.includes(i) && selected.length < length && !result)
+                    setSelected([...selected, i])
+                }}
               >
                 {tile}
               </button>
             ))}
           </div>
           {!result && (
-            <div className="round-tools">
-              <button
-                type="button"
-                className="text-link"
-                onClick={() => {
-                  setTiles(buildTiles(word.text, 'en', alphabet))
-                  setSelected([])
-                }}
-              >
-                <Shuffle />
-                {t('Shuffle', 'Embaralhar')}
-              </button>
-              <button
-                type="button"
-                className="text-link"
-                disabled={!selected.length}
-                onClick={() => setSelected(selected.slice(0, -1))}
-              >
-                {t('Undo letter', 'Apagar letra')}
-              </button>
-              {clues && !hinted && (
+            <>
+              <p className="key-hint muted">
+                {t(
+                  'Select tiles or type. Backspace removes a letter.',
+                  'Selecione peças ou digite. Backspace apaga uma letra.',
+                )}
+              </p>
+              <div className="round-tools">
                 <button
                   type="button"
                   className="text-link"
                   onClick={() => {
-                    setHinted(true)
-                    setSelected([tiles.indexOf(graphemes(word.text, 'en')[0])])
+                    setTiles(buildTiles(word.text, 'en', alphabet))
+                    setSelected([])
                   }}
                 >
-                  <Lightbulb />
-                  {t('First letter', 'Primeira letra')}
+                  <Shuffle />
+                  {t('Shuffle', 'Embaralhar')}
                 </button>
-              )}
-            </div>
+                <button
+                  type="button"
+                  className="text-link"
+                  disabled={!selected.length}
+                  onClick={() => setSelected(selected.slice(0, -1))}
+                >
+                  {t('Undo letter', 'Apagar letra')}
+                </button>
+                {clues && !hinted && (
+                  <button
+                    type="button"
+                    className="text-link"
+                    onClick={() => {
+                      setHinted(true)
+                      setSelected([tiles.indexOf(graphemes(word.text, 'en')[0])])
+                    }}
+                  >
+                    <Lightbulb />
+                    {t('First letter', 'Primeira letra')}
+                  </button>
+                )}
+              </div>
+            </>
           )}
         </>
       ) : (
@@ -537,7 +645,11 @@ function WordRound({
             <strong>
               {result.correct
                 ? t('Correct answer', 'Resposta correta')
-                : t('Keep this word for later', 'Guarde esta palavra para depois')}
+                : result.outcome === 'timeout'
+                  ? t('Time is up', 'O tempo acabou')
+                  : result.outcome === 'skip'
+                    ? t('Word skipped', 'Palavra pulada')
+                    : t('Keep this word for later', 'Guarde esta palavra para depois')}
             </strong>
             <p lang="en">
               {word.text} · {word.definition}
@@ -550,14 +662,11 @@ function WordRound({
         </>
       ) : (
         <div className="actions">
-          <button
-            className="button button-primary"
-            disabled={classic ? selected.length !== length : !answer.trim()}
-          >
+          <button className="button button-primary" disabled={!ready}>
             {t('Check answer', 'Conferir resposta')}
             <ArrowRight />
           </button>
-          <button type="button" className="text-link" onClick={() => complete(true)}>
+          <button type="button" className="text-link" onClick={() => complete('skip')}>
             {t('Skip word', 'Pular palavra')}
           </button>
         </div>
